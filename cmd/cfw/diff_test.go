@@ -193,10 +193,10 @@ func TestEngineSock(t *testing.T) {
 	d, p, f := dockerSock, podmanSock, engineFile
 	defer func() { dockerSock, podmanSock, engineFile = d, p, f }()
 	dockerSock, podmanSock, engineFile = dir+"/docker", dir+"/podman", dir+"/engine"
-	check := func(sock, other string) {
+	check := func(want string) { // "": refused
 		t.Helper()
-		if s, o := engineSock(); s != sock || o != other {
-			t.Errorf("got %q, %q, want %q, %q", s, o, sock, other)
+		if s, err := engineSock(); s != want || (err != nil) != (want == "") {
+			t.Errorf("got %q, %v, want %q", s, err, want)
 		}
 	}
 	touch := func(path, text string) {
@@ -205,14 +205,20 @@ func TestEngineSock(t *testing.T) {
 		}
 	}
 	touch(podmanSock, "")
-	check(podmanSock, "")
+	check(podmanSock)
 	if err := os.Symlink(podmanSock, dockerSock); err != nil {
 		t.Fatal(err)
 	}
-	check(podmanSock, "")
+	check(podmanSock)
 	os.Remove(dockerSock)
 	touch(dockerSock, "")
-	check(dockerSock, podmanSock)
+	check("")
+	defer func() { engineName = "" }()
+	engineName = "docker"
+	check(dockerSock)
+	engineName = "podman"
+	check(podmanSock)
+	engineName = ""
 	touch(engineFile, podmanSock+"\n")
-	check(podmanSock, "")
+	check(podmanSock)
 }

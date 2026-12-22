@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/JCBird1012/container-firewall/internal/engine"
 	"github.com/JCBird1012/container-firewall/internal/netlink"
 	"github.com/JCBird1012/container-firewall/internal/nft"
 	"github.com/JCBird1012/container-firewall/internal/rules"
@@ -31,11 +32,14 @@ var (
 
 const usage = `usage: cfw <command>
 
-  check [FILE]   check the rules in a specified file or all
+  check [--engine docker|podman] [FILE]
+                 check the rules in a specified file or all
   diff [FILE]    show what apply would change
   stats [NAME]   count the connections each rule let start
   apply          apply all rules
-  enable         start filtering
+  enable [docker|podman]
+                 start filtering; name the engine if both are installed
+  refresh        update what enable installed, after replacing cfw
   disable        stop filtering
   version        print the version
 
@@ -53,8 +57,15 @@ func main() {
 	cmd, args := os.Args[1], os.Args[2:]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	if cmd == "check" {
+		fs.StringVar(&engineName, "engine", "", "")
+	}
 	_ = fs.Parse(args)
-	if fs.NArg() > 1 || fs.NArg() == 1 && cmd != "check" && cmd != "diff" && cmd != "stats" {
+	if cmd == "enable" {
+		engineName = fs.Arg(0)
+	}
+	if fs.NArg() > 1 || fs.NArg() == 1 && !slices.Contains([]string{"check", "diff", "stats", "enable"}, cmd) ||
+		!slices.Contains([]string{"", "docker", "podman"}, engineName) {
 		fs.Usage()
 		os.Exit(2)
 	}
@@ -75,6 +86,8 @@ func main() {
 		err = cmdStats(fs.Arg(0))
 	case "enable":
 		err = cmdEnable()
+	case "refresh":
+		err = cmdRefresh()
 	case "apply":
 		err = cmdApply()
 	case "disable":
@@ -188,7 +201,11 @@ func initLive() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, newEngine(), cfg, nil)
+	dc, err := newEngine()
+	if err != nil {
+		return err
+	}
+	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return fmt.Errorf("can't read the container engine, nothing was changed: %w", err)
 	}
@@ -258,7 +275,10 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := newEngine()
+	dc, err := newEngine()
+	if err != nil {
+		return 0, nil, err
+	}
 	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return 0, nil, err
@@ -310,7 +330,11 @@ func cmdStats(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, newEngine(), cfg, nil)
+	dc, err := newEngine()
+	if err != nil {
+		return err
+	}
+	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -508,13 +532,17 @@ func cmdEnable() error {
 	if p != "" {
 		return errors.New(p + "; nothing was changed")
 	}
-	// Left by an earlier enable that failed.
-	if err := os.Remove(engineFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if !isActive() { // left by an earlier enable that failed
+		if err := os.Remove(engineFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	sock, err := engineSock()
+	if err != nil {
 		return err
 	}
-	sock, other := engineSock()
-	if other != "" {
-		logf("warning: both Docker and Podman are here; cfw filters only the one at %s, not the one at %s", sock, other)
+	if old, err := os.ReadFile(engineFile); err == nil && strings.TrimSpace(string(old)) != sock {
+		return fmt.Errorf("cfw was enabled for the engine at %s; run cfw disable first", strings.TrimSpace(string(old)))
 	}
 	files, err := checkRules()
 	if err != nil {
@@ -526,7 +554,7 @@ func cmdEnable() error {
 	if _, err := saveActive(files); err != nil {
 		return err
 	}
-	v, err := newEngine().Version(context.Background())
+	v, err := engine.New(sock).Version(context.Background())
 	if err != nil {
 		return err
 	}
@@ -540,6 +568,34 @@ func cmdEnable() error {
 		return fmt.Errorf("%w\ncfw is only partly enabled, and new containers may stay blocked: run cfw enable again, or cfw disable to undo it", err)
 	}
 	logf("cfw is enabled")
+	return nil
+}
+
+// cmdRefresh installs this binary's files over those of the one that was
+// enabled, and restarts cfw.service. The table stays, so nothing is unfiltered.
+func cmdRefresh() error {
+	if !isActive() {
+		return errors.New("cfw is not enabled, so there is nothing to refresh")
+	}
+	bin, err := ownPath()
+	if err != nil {
+		return err
+	}
+	dc, err := newEngine()
+	if err != nil {
+		return err
+	}
+	v, err := dc.Version(context.Background())
+	if err != nil {
+		return err
+	}
+	if err := install(bin, v.Podman()); err != nil {
+		return err
+	}
+	if err := systemd("restart", "cfw.service"); err != nil {
+		return err
+	}
+	logf("cfw is up to date: %s", cfwVersion())
 	return nil
 }
 

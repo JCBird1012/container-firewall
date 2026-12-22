@@ -220,10 +220,9 @@ everything beyond the network still needs a rule.
 
 ## Podman
 
-- `cfw enable` uses the first of `/var/run/docker.sock` and
-  `/run/podman/podman.sock` that exists, asks the engine which one it is, and
-  keeps to that one until `cfw disable`. With both engines on one host, only
-  Docker's containers are filtered.
+- cfw filters one engine, through `/var/run/docker.sock` or
+  `/run/podman/podman.sock`. If both exist, `cfw enable` has to be told which.
+  It keeps to that one until `cfw disable`.
 - Podman's Docker-compatible API leaves out bridge names, so they come from its
   own API. If one is missing, cfw keeps the rules it has instead of guessing.
 - `dns` is the gateways of the container's networks that have a resolver.
@@ -387,6 +386,15 @@ it, and `cfw disable` removes it:
   `/etc/containers/containers.conf.d/cfw.conf`, which has Podman read hooks
   from there. `podman.service` is restarted to pick it up; containers keep
   running.
+
+After the binary is replaced, `cfw refresh` writes these files again and restarts
+`cfw.service`. The table stays loaded, so nothing is unfiltered meanwhile.
+
+A package should ship both units from `cmd/cfw/systemd`, with its own path to the
+binary, and leave the other files to `cfw enable`: they change how Docker or
+Podman starts, so they must exist only while cfw is enabled. Its scripts should
+run `cfw refresh` after an upgrade if `cfw active` succeeds, and refuse removal
+until `cfw disable`.
 
 Root runs the binary at every boot, so `cfw enable` refuses one that another
 user could replace, or that is in a home directory.

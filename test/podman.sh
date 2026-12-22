@@ -135,7 +135,12 @@ if [ "$2" = main ]; then
 	ok "$(nft list tables | grep -c 'bridge cfw')" 0 "tables left"
 	mv /usr/sbin/conntrack.off /usr/sbin/conntrack
 
-	cfw enable || exit 1
+	say "with both engines, one has to be named"
+	touch /run/docker.sock # stays, to show that cfw keeps to Podman
+	if cfw enable >/tmp/enable 2>&1; then ok enabled refused "enable"; else ok "$(grep -c 'cfw enable podman' /tmp/enable)" 1 "enable refused, naming the choices"; fi
+	ok "$(nft list tables | grep -c 'bridge cfw')" 0 "tables left"
+	cfw check --engine podman >/dev/null 2>&1; ok $? 0 "check --engine podman"
+	cfw enable podman || exit 1
 	wait_rules; sleep 3
 	ok "$(systemctl show -P NRestarts cfw.service) $(systemctl is-active cfw.service)" "0 active" "cfw.service is running"
 	suite enabled
@@ -179,6 +184,25 @@ if [ "$2" = main ]; then
 	cp /etc/cfw/rules /tmp/good; echo 'enforce vault' >>/etc/cfw/rules
 	if cfw apply >/dev/null 2>&1; then ok applied refused "apply"; else ok refused refused "apply"; fi
 	cp /tmp/good /etc/cfw/rules
+
+	say "refresh, after an upgrade"
+	U=/etc/systemd/system H=/etc/containers/cfw/hooks.d/cfw.json
+	frag() { systemctl show -P FragmentPath "$1"; }
+	conntrack -D -p tcp --dport 81 >/dev/null 2>&1; podman exec -d other sh -c "sleep 300 | nc $(ip4 nginx shared) 81"; sleep 1
+	echo '# old' >>$U/cfw.service; echo '# old' >>$U/cfw-init.service; sed -i 's/60/61/' $H
+	a=$(systemctl show -P MainPID cfw.service)
+	(while sleep .1; do nft list tables | grep -q 'bridge cfw' || echo gone; done) >/tmp/gaps 2>/dev/null & W=$!
+	cfw refresh >/tmp/refresh 2>&1; r=$?; sleep 3; kill $W
+	ok $r 0 "cfw refresh"
+	ok "$(grep -l '# old\|: 61' $U/cfw.service $U/cfw-init.service $H)" "" "outdated files"
+	ok "$([ "$a" != "$(systemctl show -P MainPID cfw.service)" ] && echo yes)" yes "cfw.service restarted"
+	ok "$(wc -l </tmp/gaps)" 0 "moments without the table"
+	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 1 "open connections kept"
+	t blocked other "http://$(ip4 vault shared)/" "still filtered"
+	for u in cfw cfw-init; do grep -v '^# ' $U/$u.service >/usr/lib/systemd/system/$u.service; done
+	cfw refresh >/tmp/refresh 2>&1; ok $? 0 "cfw refresh, with units from a package"
+	ok "$(frag cfw.service) $(frag cfw-init.service)" "/usr/lib/systemd/system/cfw.service /usr/lib/systemd/system/cfw-init.service" "the package's units are used"
+	ok "$(systemctl is-enabled cfw.service cfw-init.service | sort -u) $(systemctl is-active cfw.service cfw-init.service podman.socket | sort -u)" "enabled active" "units"
 
 	say "no container starts unprotected"
 	systemctl stop cfw.service; nft delete table bridge cfw

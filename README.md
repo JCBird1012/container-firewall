@@ -45,7 +45,7 @@ sudo install -m 0755 "$(go env GOPATH)/bin/cfw" /usr/local/bin/cfw
 
 This doesn't filter anything until you run `cfw enable`, which also installs the
 systemd units. To upgrade, replace the binary and run
-`sudo systemctl restart cfw`.
+`sudo cfw refresh`; containers stay filtered throughout.
 
 ## Getting started
 
@@ -62,6 +62,9 @@ allow [nginx] -> [vaultwarden]:80/tcp
 sudo cfw check     # review the rules
 sudo cfw enable    # start filtering, now and at every boot
 ```
+
+If both Docker and Podman are installed, say which one to filter: `cfw enable
+podman`, and `cfw check --engine podman` before that.
 
 After editing the rules:
 

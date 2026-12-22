@@ -174,20 +174,20 @@ yes_ "cfw.service neither enabled nor started" sh -c '! systemctl is-enabled -q 
 yes_ "containers still reach the internet" web $N "$EXT"
 
 say "check and enable"
-no_ "cfw enable with no rules" sh -c "cfw enable >$DIR/enable 2>&1"
+no_ "cfw enable with no rules" sh -c "cfw enable docker >$DIR/enable 2>&1"
 printf '%s\nallow [a] -> [b]:5432, oops:\n' "$MAIN" | write_rules $RULES
-no_ "cfw enable with an error in the rules" sh -c "cfw enable >$DIR/enable 2>&1"
+no_ "cfw enable with an error in the rules" sh -c "cfw enable docker >$DIR/enable 2>&1"
 yes_ "the refusal names the line" grep -q "$RULES:12: destination" "$DIR/enable"
 no_ "nothing changed by the refused enables" sh -c "nft list table bridge cfw >/dev/null 2>&1"
 echo "$MAIN" | write_rules $RULES
 printf 'network %s\nallow [a] -> [nobody]\n' "$NET" >"$DIR/candidate"
-cfw check "$DIR/candidate" >"$DIR/check" 2>&1
+cfw check --engine docker "$DIR/candidate" >"$DIR/check" 2>&1
 yes_ "check FILE checks a candidate file" grep -qF "[nobody] matches no running container" "$DIR/check"
-cfw check >"$DIR/check" 2>&1
+cfw check --engine docker >"$DIR/check" 2>&1
 yes_ "check lists the containers on the network, and only those" sh -c "grep -q '^  \[acc-a-1\]' $DIR/check && grep -q '^  \[acc-n-1\]' $DIR/check && ! grep -q '^  \[acc-f-1\]' $DIR/check"
 yes_ "check flags the unmentioned container" grep -q "no rule mentions it" "$DIR/check"
 yes_ "check flags the container on two networks" grep -q "is also on network $FREE" "$DIR/check"
-cfw enable >"$DIR/enable" 2>&1 || { bad "cfw enable: $(tail -1 "$DIR/enable")"; exit 1; }
+cfw enable docker >"$DIR/enable" 2>&1 || { bad "cfw enable: $(tail -1 "$DIR/enable")"; exit 1; }
 ok "cfw enable"
 yes_ "cfw.service active" systemctl is-active -q cfw
 yes_ "drop-in installed" test -f /etc/systemd/system/docker.service.d/cfw.conf
@@ -665,7 +665,7 @@ say "an upgrade drops no allowed connection"
 docker exec -d $A sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 $B):5432 >/tmp/long 2>&1"
 sleep 2
 PID1=$(systemctl show -p MainPID --value cfw)
-install -m 0755 "$NEW" $BIN && systemctl restart cfw
+install -m 0755 "$NEW" $BIN && cfw refresh >/dev/null 2>&1
 PID2=$(systemctl show -p MainPID --value cfw)
 yes_ "cfw.service restarted ($PID1 -> $PID2)" test "$PID1" != "$PID2" -a "$PID2" != 0
 yes_ "upgrade kept the edited rules" grep -q "^network $NET" $RULES

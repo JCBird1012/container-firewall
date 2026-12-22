@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,26 +35,39 @@ var (
 	engineFile = "/var/lib/cfw/engine"
 )
 
-// engineSock returns the socket of the engine cfw was enabled for, or before
-// that, of the first one here. other is a second engine's, if there is one.
-func engineSock() (sock, other string) {
+// engineName is the engine asked for on the command line, if any: "docker" or
+// "podman".
+var engineName string
+
+// engineSock returns the socket of the engine asked for, else of the one cfw
+// was enabled for, else of the only one here.
+func engineSock() (string, error) {
+	switch engineName {
+	case "docker":
+		return dockerSock, nil
+	case "podman":
+		return podmanSock, nil
+	}
 	if b, err := os.ReadFile(engineFile); err == nil {
-		return strings.TrimSpace(string(b)), ""
+		return strings.TrimSpace(string(b)), nil
 	}
 	docker, err1 := os.Stat(dockerSock)
 	podman, err2 := os.Stat(podmanSock)
 	switch {
 	case err2 != nil:
-		return dockerSock, ""
+		return dockerSock, nil
 	case err1 != nil || os.SameFile(docker, podman): // podman-docker links them
-		return podmanSock, ""
+		return podmanSock, nil
 	}
-	return dockerSock, podmanSock
+	return "", errors.New("both Docker and Podman are here, and cfw filters only one: use cfw enable docker or cfw enable podman (to check first, cfw check --engine docker or podman)")
 }
 
-func newEngine() *engine.Client {
-	sock, _ := engineSock()
-	return engine.New(sock)
+func newEngine() (*engine.Client, error) {
+	sock, err := engineSock()
+	if err != nil {
+		return nil, err
+	}
+	return engine.New(sock), nil
 }
 
 // readRules reads the rules being edited: the file only if one is given,

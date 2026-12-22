@@ -65,7 +65,8 @@ hooks_dir = ["/etc/containers/cfw/hooks.d", {append=true}]
 `
 )
 
-// install writes cfw's files, for the binary at bin, and starts its units.
+// install writes cfw's files, for the binary at bin, and starts its units. It
+// can run again over an older version's files.
 func install(bin string, podman bool) error {
 	write := func(path, text string) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -74,25 +75,36 @@ func install(bin string, podman bool) error {
 		return os.WriteFile(path, []byte(strings.ReplaceAll(text, defaultBin, bin)), 0o644)
 	}
 	unit := func(name, text string) error {
-		if _, err := os.Stat(filepath.Join(packagedUnits, name)); err == nil {
-			return nil
+		path := filepath.Join(unitDir, name)
+		if _, err := os.Stat(filepath.Join(packagedUnits, name)); err != nil {
+			return write(path, written+text)
 		}
-		return write(filepath.Join(unitDir, name), written+text)
+		// A copy from before the package would override the package's.
+		if b, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(b), written) {
+			return os.Remove(path)
+		}
+		return nil
 	}
 	errs := []error{write(modulesFile, written+modulesText), unit("cfw.service", runUnit)}
 	cmds := [][]string{{"daemon-reload"}}
+	// reenable also updates the links of a unit whose place or [Install]
+	// section changed.
 	if podman {
+		conf, _ := os.ReadFile(hookConf)
 		errs = append(errs, unit("cfw-init.service", initUnit), write(hookFile, hookText), write(hookConf, written+hookConfText))
-		// Podman's API service reads its configuration only when it starts.
-		// Restarting it leaves containers running.
-		cmds = append(cmds, []string{"enable", "--now", "cfw-init.service"}, []string{"try-restart", "podman.service"})
+		cmds = append(cmds, []string{"reenable", "cfw-init.service"}, []string{"start", "cfw-init.service"})
+		if string(conf) != written+hookConfText {
+			// Podman's API service reads its configuration only when it
+			// starts. Restarting it leaves containers running.
+			cmds = append(cmds, []string{"try-restart", "podman.service"})
+		}
 	} else {
 		errs = append(errs, write(dropIn, written+dropInText))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	for _, args := range append(cmds, []string{"enable", "--now", "cfw.service"}) {
+	for _, args := range append(cmds, []string{"reenable", "cfw.service"}, []string{"start", "cfw.service"}) {
 		if err := systemd(args...); err != nil {
 			return err
 		}
