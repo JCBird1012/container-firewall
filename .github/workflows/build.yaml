@@ -46,6 +46,7 @@ jobs:
   integration:
     needs: build
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -83,13 +84,19 @@ jobs:
           sudo PRIO=-150 test/gate.sh q1
           sudo PRIO=-150 N=200 test/gate.sh first
       - name: Acceptance tests
-        run: chmod +x dist/cfw-linux-amd64 && sudo test/integration.sh dist/cfw-linux-amd64
+        shell: bash
+        run: |
+          # /usr/local/bin is writable by others here, which cfw enable refuses.
+          ls -ld /usr/local/bin
+          sudo BIN=/usr/sbin/cfw test/integration.sh dist/cfw-linux-amd64 | tee "$RUNNER_TEMP/log" ||
+            { grep '^FAIL' "$RUNNER_TEMP/log" | sed 's/^/::error::/'; exit 1; }
       - name: Unit tests as root, against the real nft
         run: |
           sudo CFW_TEST_APPLY=1 "$(command -v go)" test ./internal/nft/
 
   podman:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sudo modprobe -a nf_conntrack_bridge nft_meta_bridge

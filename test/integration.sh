@@ -14,7 +14,7 @@
 set -uo pipefail
 
 NEW=${1:?usage: integration.sh path/to/cfw}
-BIN=/usr/local/bin/cfw
+BIN=${BIN:-/usr/local/bin/cfw} # only root may be able to write there
 IMG=${IMG:-cfw-tools}
 EXT=${EXT:-1.1.1.1}  # an internet address that answers ping and HTTP
 EXT2=${EXT2:-1.0.0.1} # another one
@@ -187,7 +187,8 @@ cfw check >"$DIR/check" 2>&1
 yes_ "check lists the containers on the network, and only those" sh -c "grep -q '^  \[acc-a-1\]' $DIR/check && grep -q '^  \[acc-n-1\]' $DIR/check && ! grep -q '^  \[acc-f-1\]' $DIR/check"
 yes_ "check flags the unmentioned container" grep -q "no rule mentions it" "$DIR/check"
 yes_ "check flags the container on two networks" grep -q "is also on network $FREE" "$DIR/check"
-yes_ "cfw enable" cfw enable
+cfw enable >"$DIR/enable" 2>&1 || { bad "cfw enable: $(tail -1 "$DIR/enable")"; exit 1; }
+ok "cfw enable"
 yes_ "cfw.service active" systemctl is-active -q cfw
 yes_ "drop-in installed" test -f /etc/systemd/system/docker.service.d/cfw.conf
 no_ "cfw enable refuses while cfw runs" cfw enable
