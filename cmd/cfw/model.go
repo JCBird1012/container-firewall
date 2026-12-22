@@ -342,6 +342,7 @@ func (w *world) container(ctx context.Context, dc *engine.Client, id string, dri
 
 	ports, err := findPorts(info, append(slices.Clone(filtered), others...), w.byIndex, w.bridgeOf)
 	if err != nil {
+		c.noVeth = true
 		c.errors = append(c.errors, "can't find its veths, so it stays blocked: "+err.Error())
 	}
 	for _, n := range filtered {
