@@ -67,6 +67,10 @@ func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[s
 	if err != nil {
 		return nil, err
 	}
+	if engineName != "" && (engineName == "podman") != v.Podman() {
+		sock, _ := engineSock()
+		return nil, fmt.Errorf("the engine at %s isn't %s", sock, engineName)
+	}
 	w := &world{cfg: cfg, podman: v.Podman()}
 	var ids []string
 	if slices.ContainsFunc(nets, func(n engine.Network) bool { return slices.Contains(cfg.Networks, n.Name) }) {
@@ -213,7 +217,7 @@ func (w *world) classify(nets []engine.Network) (fwIndex map[int]bool, drivers m
 		case l.Kind != "bridge":
 		case fw[l.Name]:
 			fwIndex[l.Index] = true
-		case !listed[l.Name] && dockerBridge(l.Name):
+		case !w.podman && !listed[l.Name] && dockerBridge(l.Name):
 			// Docker creates a network's bridge before it lists the network,
 			// which may be a filtered one: keep it blocked until it is listed.
 		case nft.ValidIfname(l.Name):

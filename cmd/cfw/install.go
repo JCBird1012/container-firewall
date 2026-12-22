@@ -68,19 +68,20 @@ hooks_dir = ["/etc/containers/cfw/hooks.d", {append=true}]
 // install writes cfw's files, for the binary at bin, and starts its units. It
 // can run again over an older version's files.
 func install(bin string, podman bool) error {
+	syscall.Umask(0o022) // rootless Podman reads hookConf too
 	write := func(path, text string) error {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(path, []byte(strings.ReplaceAll(text, defaultBin, bin)), 0o644)
+		return writeAtomic(path, []byte(strings.ReplaceAll(text, defaultBin, bin)))
 	}
 	unit := func(name, text string) error {
 		path := filepath.Join(unitDir, name)
+		if _, err := os.Lstat(path); err == nil && !ours(path) {
+			return nil // the administrator's own
+		}
 		if _, err := os.Stat(filepath.Join(packagedUnits, name)); err != nil {
 			return write(path, written+text)
 		}
 		// A copy from before the package would override the package's.
-		if b, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(b), written) {
+		if ours(path) {
 			return os.Remove(path)
 		}
 		return nil
@@ -112,6 +113,34 @@ func install(bin string, podman bool) error {
 	return nil
 }
 
+// ours reports whether install wrote the unit at path.
+func ours(path string) bool {
+	b, err := os.ReadFile(path)
+	return err == nil && strings.HasPrefix(string(b), written)
+}
+
+// checkPackaged fails if a package's units run another cfw than bin, which
+// the other files would name.
+func checkPackaged(bin string) error {
+	for _, name := range []string{"cfw.service", "cfw-init.service"} {
+		b, err := os.ReadFile(filepath.Join(packagedUnits, name))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			cmd, ok := strings.CutPrefix(line, "ExecStart=")
+			if !ok {
+				continue
+			}
+			path, _, _ := strings.Cut(cmd, " ")
+			if real, err := filepath.EvalSymlinks(path); err != nil || real != bin {
+				return fmt.Errorf("the installed package runs %s, but this is %s; run %s instead, and remove this one", path, bin, path)
+			}
+		}
+	}
+	return nil
+}
+
 // uninstall stops cfw's units and removes what install wrote.
 func uninstall() error {
 	exists := func(name string) bool {
@@ -135,8 +164,13 @@ func uninstall() error {
 	}
 	_, err := os.Stat(hookConf)
 	podman := err == nil
-	for _, path := range []string{dropIn, hookConf, hookFile, modulesFile,
-		filepath.Join(unitDir, "cfw.service"), filepath.Join(unitDir, "cfw-init.service")} {
+	remove := []string{dropIn, hookConf, hookFile, modulesFile}
+	for _, name := range []string{"cfw.service", "cfw-init.service"} {
+		if path := filepath.Join(unitDir, name); ours(path) {
+			remove = append(remove, path)
+		}
+	}
+	for _, path := range remove {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

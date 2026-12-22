@@ -17,8 +17,7 @@ import (
 )
 
 var (
-	// What the administrator edits. It is applied when cfw run starts, if
-	// valid, and on a live system only by cfw apply.
+	// What the administrator edits. Only cfw enable and cfw apply apply it.
 	rulesPath = "/etc/cfw/rules"
 	rulesDir  = "/etc/cfw/rules.d"
 	// activeFile is the copy of the rules last validated and applied: the
@@ -92,22 +91,6 @@ func readRules(only string) ([]rules.File, error) {
 	return files, nil
 }
 
-// refreshActive makes the rules being edited the active rules, if they are
-// valid. Otherwise it returns their problems and the active rules stay.
-func refreshActive() []string {
-	files, err := readRules("")
-	if err != nil {
-		return []string{err.Error()}
-	}
-	if cfg := rules.ParseConfig(files); len(cfg.Errors) > 0 {
-		return cfg.Errors
-	}
-	if _, err := saveActive(files); err != nil {
-		return []string{err.Error()}
-	}
-	return nil
-}
-
 // saveActive makes files the active rules and returns their hash.
 func saveActive(files []rules.File) (string, error) {
 	b, err := json.MarshalIndent(files, "", "  ")
@@ -175,22 +158,12 @@ func saveOpen(networks []string, open []string) error {
 func recordHeader(networks []string) string { return "networks " + strings.Join(networks, " ") }
 
 // bootRuleset is the base table to load when Docker can't be asked: no
-// container has rules, and only the bridges recorded for the networks cfw
-// will filter are open: those of the rules being edited if they are valid
-// (cfw run applies them when it starts), else of the active rules. If none
-// can be read, or the record is for other networks, every bridge is blocked.
+// container has rules, and only the bridges recorded for the networks of the
+// active rules are open. If those can't be read, or the record is for other
+// networks, every bridge is blocked.
 func bootRuleset() nft.Ruleset {
-	var cfg rules.Config
-	if files, err := readRules(""); err == nil {
-		cfg = rules.ParseConfig(files)
-	}
-	if len(cfg.Errors) > 0 || len(cfg.Networks) == 0 {
-		var err error
-		if cfg, _, err = loadActive(); err != nil {
-			return nft.Ruleset{}
-		}
-	}
-	if len(cfg.Networks) == 0 {
+	cfg, _, err := loadActive()
+	if err != nil || len(cfg.Networks) == 0 {
 		return nft.Ruleset{}
 	}
 	b, err := os.ReadFile(stateFile)

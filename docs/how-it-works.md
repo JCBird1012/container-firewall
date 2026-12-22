@@ -35,8 +35,8 @@ use are in the [README](../README.md).
   stay blocked, and others keep the rules they had.
 - A rule that can't be parsed or resolved never widens access.
 - Editing the rules files changes nothing until the administrator runs
-  `cfw apply`, or `cfw run` restarts. Either way, connections the new rules
-  don't allow are cut.
+  `cfw apply`, not even after a reboot. Connections the new rules don't allow
+  are then cut.
 - IPv4 and IPv6 are both covered.
 - Networks not named by a `network` line are left as Docker made them.
 
@@ -230,7 +230,8 @@ everything beyond the network still needs a rule.
   which loads the base table before Podman's units, and an OCI hook that runs
   `cfw init` before each container starts. If the table can't be loaded, the
   container doesn't start. For rootless containers, which cfw can't filter, the
-  hook does nothing.
+  hook does nothing. If `/proc` is mounted with `hidepid`, it can't tell them
+  apart, and rootless containers don't start.
 
 ## Resolving rules
 
@@ -325,11 +326,10 @@ systemd's other sandboxing options.
   up to 30 seconds for it to confirm through `/var/lib/cfw/applied`. `cfw run`
   confirms only once the table holds the rules and every connection that lost
   its permission is cut. `cfw apply` refuses if `cfw.service` isn't running.
-- When `cfw run` starts, it makes the files the active rules if they are
-  valid; otherwise it logs the errors and keeps the active ones. A typo saved
-  before a reboot changes nothing.
+- When `cfw run` starts, it uses the active rules, and logs a note if the files
+  differ from them.
 - Its first apply compares each container's sets with the table it started
-  with. A container whose sets lost anything (edited rules, a peer renamed or
+  with. A container whose sets lost anything (a peer renamed or
   readdressed while `cfw run` was down) has all its connections cut, and
   allowed ones reconnect. `cfw run` deletes `/var/lib/cfw/applied` before
   every change to the table and writes it back once the cuts it needs are
@@ -364,7 +364,7 @@ bridge once it has had no container behind it for 10 seconds.
 | Docker can't answer about one running container | It keeps the veths and addresses last read, under the active rules; logged as an error on every reconcile. One cfw run hasn't read yet stays blocked |
 | A ruleset is rejected | The previous table stays in force: new containers stay blocked, others keep their previous rules, including permissions being removed. Retried; `cfw apply` reports a timeout |
 | Cutting connections fails | A new container stays blocked; a connection that lost its permission survives until a retry succeeds, and `cfw apply` waits for that, reporting a timeout after 30 s |
-| The rules files have errors | `cfw apply` and `cfw enable` refuse; at start, the rules last applied are kept |
+| The rules files have errors | `cfw apply` and `cfw enable` refuse; the rules last applied are kept |
 | Root deletes or changes the table (`nft flush ruleset`, restarting `nftables.service`) | Restored as soon as the change notification arrives; containers are unfiltered for that moment |
 | A filtered container is also on an unfiltered bridge network | Its veth there maps to `drop`, unfiltered only until Docker reports the container. Logged as an error on every reconcile. On macvlan, ipvlan or overlay it can't be dropped |
 | Privileged container | Filtered at its veth, but can escape to the host |
@@ -388,11 +388,13 @@ it, and `cfw disable` removes it:
   running.
 
 After the binary is replaced, `cfw refresh` writes these files again and restarts
-`cfw.service`. The table stays loaded, so nothing is unfiltered meanwhile.
+`cfw.service`. The table stays loaded, so nothing is unfiltered meanwhile, and
+edited rules still wait for `cfw apply`.
 
 A package should ship both units from `cmd/cfw/systemd`, with its own path to the
 binary, and leave the other files to `cfw enable`: they change how Docker or
-Podman starts, so they must exist only while cfw is enabled. Its scripts should
+Podman starts, so they must exist only while cfw is enabled. cfw
+refuses to install itself from another binary than the package's. Its scripts should
 run `cfw refresh` after an upgrade if `cfw active` succeeds, and refuse removal
 until `cfw disable`.
 

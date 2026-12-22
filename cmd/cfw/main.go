@@ -80,6 +80,9 @@ func main() {
 		if errs, _, err = cmdCheck(fs.Arg(0), true); err == nil && errs > 0 {
 			os.Exit(1)
 		}
+		if p, e := missing(); err == nil && (e != nil || p != "") {
+			os.Exit(1) // printed above
+		}
 	case "diff":
 		err = cmdDiff(fs.Arg(0))
 	case "stats":
@@ -517,20 +520,30 @@ func checkRules() ([]rules.File, error) {
 	return files, nil
 }
 
+// preflight checks that cfw can be installed here, and returns this binary's
+// path.
+func preflight() (string, error) {
+	bin, err := ownPath()
+	if err != nil {
+		return "", err
+	}
+	if err := checkPackaged(bin); err != nil {
+		return "", err
+	}
+	p, err := missing()
+	if err == nil && p != "" {
+		err = errors.New(p + "; nothing was changed")
+	}
+	return bin, err
+}
+
 func cmdEnable() error {
 	if serviceActive() {
 		return errors.New("cfw is already enabled; use cfw apply to apply edited rules")
 	}
-	bin, err := ownPath()
+	bin, err := preflight()
 	if err != nil {
 		return err
-	}
-	p, err := missing()
-	if err != nil {
-		return err
-	}
-	if p != "" {
-		return errors.New(p + "; nothing was changed")
 	}
 	if !isActive() { // left by an earlier enable that failed
 		if err := os.Remove(engineFile); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -572,15 +585,21 @@ func cmdEnable() error {
 }
 
 // cmdRefresh installs this binary's files over those of the one that was
-// enabled, and restarts cfw.service. The table stays, so nothing is unfiltered.
+// enabled, and restarts cfw.service. The table and the active rules stay, so
+// nothing is unfiltered, and edited rules still wait for cfw apply.
 func cmdRefresh() error {
 	if !isActive() {
 		return errors.New("cfw is not enabled, so there is nothing to refresh")
 	}
-	bin, err := ownPath()
+	bin, err := preflight()
 	if err != nil {
 		return err
 	}
+	_, hash, err := loadActive()
+	if err != nil {
+		return fmt.Errorf("can't read the active rules: %w", err)
+	}
+	old, _ := os.Stat(appliedFile)
 	dc, err := newEngine()
 	if err != nil {
 		return err
@@ -593,6 +612,9 @@ func cmdRefresh() error {
 		return err
 	}
 	if err := systemd("restart", "cfw.service"); err != nil {
+		return err
+	}
+	if err := waitApplied(hash, old); err != nil {
 		return err
 	}
 	logf("cfw is up to date: %s", cfwVersion())
@@ -624,13 +646,23 @@ func cmdApply() error {
 	if err := systemd("reload", "cfw.service"); err != nil {
 		return err
 	}
+	if err := waitApplied(hash, nil); err != nil {
+		return err
+	}
+	logf("rules applied")
+	return nil
+}
+
+// waitApplied waits until cfw run has confirmed the rules with this hash, in
+// a newer file than old, if there was one.
+func waitApplied(hash string, old os.FileInfo) error {
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if readApplied() == hash {
-			logf("rules applied")
+		fi, err := os.Stat(appliedFile)
+		if err == nil && (old == nil || !fi.ModTime().Equal(old.ModTime())) && readApplied() == hash {
 			return nil
 		}
 	}
-	return errors.New("cfw run has not confirmed the new rules within 30 s; see journalctl -u cfw")
+	return errors.New("cfw run has not confirmed the rules within 30 s; see journalctl -u cfw")
 }
 
 func serviceActive() bool {

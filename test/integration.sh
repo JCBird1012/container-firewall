@@ -277,29 +277,34 @@ no_ "cfw apply with an error in the rules" sh -c "cfw apply >$DIR/apply 2>&1"
 yes_ "the refusal names the line and changes nothing" sh -c "grep -q '$RULES:12: destination' $DIR/apply && grep -q 'nothing was changed' $DIR/apply"
 yes_ "a -> b:5432 still allowed (the applied rules stay)" tcp $A "$(ip4 $B)" 5432
 
-say "at start, valid rules are applied; invalid ones fall back to the last applied"
+say "a restart keeps the rules last applied"
 systemctl stop cfw
 { echo "$MAIN"; echo "allow [n] -> $EXT"; } | save_rules $RULES
 systemctl start cfw
-yes_ "n -> $EXT: the edited rules were applied at start" eventually pings $N "$EXT"
+yes_ "edited rules at start are logged" logged "were edited but not applied"
+sleep 2
+no_ "n -> $EXT: the edited rules were applied at start" pings $N "$EXT"
+apply
+yes_ "n -> $EXT once they are applied" pings $N "$EXT"
 systemctl stop cfw
 printf '%s\nallow [b] -> [a]:99999\n' "$MAIN" | save_rules $RULES
 systemctl start cfw
-yes_ "invalid rules at start are logged" logged "so the rules last applied are used"
 yes_ "n -> $EXT still: the rules last applied are used" pings $N "$EXT"
 yes_ "a -> b:5432 still allowed" tcp $A "$(ip4 $B)" 5432
 echo "$MAIN" | write_rules $RULES
 no_ "n -> $EXT once its rule is gone and applied" pings $N "$EXT"
 
-say "a restart that applies edited rules cuts what they no longer allow"
+say "after a restart, applying edited rules cuts what they no longer allow"
 docker exec -d $A sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 $B):5432 >/tmp/rst 2>&1"
 sleep 2
 systemctl stop cfw
 echo "$MAIN" | grep -vF '[a] -> [b]' | save_rules $RULES
 systemctl start cfw
 sleep 3
+yes_ "the long-lived a -> b connection survives the restart" sh -c "docker exec $A pgrep -f 'socat - TCP:$(ip4 $B)' >/dev/null"
+apply
 C1=$(docker exec $A grep -c tick /tmp/rst 2>/dev/null); sleep 2; C2=$(docker exec $A grep -c tick /tmp/rst 2>/dev/null)
-no_ "the long-lived a -> b connection kept flowing after a restart removed its rule ($C1 -> $C2 lines)" sh -c "docker exec $A pgrep -f 'socat - TCP:$(ip4 $B)' >/dev/null && [ '$C2' -gt '$C1' ]"
+no_ "the long-lived a -> b connection kept flowing after its rule was removed ($C1 -> $C2 lines)" sh -c "docker exec $A pgrep -f 'socat - TCP:$(ip4 $B)' >/dev/null && [ '$C2' -gt '$C1' ]"
 docker exec $A pkill -f "socat - TCP:$(ip4 $B)" 2>/dev/null
 echo "$MAIN" | write_rules $RULES
 

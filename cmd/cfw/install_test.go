@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,33 @@ func TestInstalledFiles(t *testing.T) {
 		if strings.Count(s, defaultBin+" ")+strings.Count(s, defaultBin+`"`) != 1 {
 			t.Errorf("doesn't run %s once:\n%s", defaultBin, s)
 		}
+	}
+}
+
+func TestCheckPackaged(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(old string) { packagedUnits = old }(packagedUnits)
+	packagedUnits = dir
+	bin := dir + "/cfw"
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin, dir+"/link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPackaged(bin); err != nil {
+		t.Errorf("no package: %v", err)
+	}
+	if err := os.WriteFile(dir+"/cfw.service", []byte("[Service]\nExecStart="+dir+"/link run\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPackaged(bin); err != nil {
+		t.Errorf("the package's own binary: %v", err)
+	}
+	if checkPackaged(dir+"/other") == nil {
+		t.Error("another binary than the package's was accepted")
 	}
 }

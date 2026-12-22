@@ -73,11 +73,10 @@ comma-separated list. The destination may end in `:port`, `:port/tcp`,
   No container is recreated. `cfw check` says when the files differ from the
   applied rules, and `sudo cfw diff` shows what applying them would change
   for each running container.
-- **At start, `cfw.service` applies the files if they are valid**, and cuts
-  the connections of containers that lost a permission, by edited rules or
-  by Docker changes made while it was down, so only allowed ones resume.
-  Otherwise it logs the errors and keeps the last applied rules,
-  saved in `/var/lib/cfw/rules.json`.
+- **At start, `cfw.service` uses the rules last applied**, saved in
+  `/var/lib/cfw/rules.json`, even if the files were edited since. It cuts the
+  connections of containers that lost a permission by Docker changes made
+  while it was down, so only allowed ones resume.
 - The EC2 metadata service is link-local, so it needs its own rule:
   `allow [foo] -> 169.254.169.254:80/tcp`.
 

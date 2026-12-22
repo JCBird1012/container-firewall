@@ -55,15 +55,16 @@ func TestClassify(t *testing.T) {
 
 // Podman's bridges aren't named after the network ID.
 func TestClassifyPodman(t *testing.T) {
-	w := &world{cfg: rules.Config{Networks: []string{"fw"}}, links: []netlink.Link{
-		{Index: 1, Name: "podman1", Kind: "bridge"}, // fw
-		{Index: 2, Name: "podman2", Kind: "bridge"}, // free
+	w := &world{podman: true, cfg: rules.Config{Networks: []string{"fw"}}, links: []netlink.Link{
+		{Index: 1, Name: "podman1", Kind: "bridge"},         // fw
+		{Index: 2, Name: "podman2", Kind: "bridge"},         // free
+		{Index: 3, Name: "br-cccccccccccc", Kind: "bridge"}, // Docker's, on the same host
 	}}
 	fw, _ := w.classify([]engine.Network{
 		{ID: "aaaaaaaaaaaa1234", Name: "fw", Driver: "bridge", Bridge: "podman1"},
 		{ID: "bbbbbbbbbbbb1234", Name: "free", Driver: "bridge", Bridge: "podman2"},
 	})
-	if want := []string{"podman2"}; !slices.Equal(w.open, want) {
+	if want := []string{"br-cccccccccccc", "podman2"}; !slices.Equal(w.open, want) {
 		t.Errorf("open = %v, want %v", w.open, want)
 	}
 	if len(fw) != 1 || !fw[1] || w.bridges["fw"] != "podman1" {
@@ -231,33 +232,29 @@ func TestBootRuleset(t *testing.T) {
 	dir := t.TempDir()
 	rulesPath, rulesDir = filepath.Join(dir, "rules"), filepath.Join(dir, "rules.d")
 	activeFile, stateFile = filepath.Join(dir, "rules.json"), filepath.Join(dir, "open-bridges")
-	write := func(text string) {
-		if err := os.WriteFile(rulesPath, []byte(text), 0o644); err != nil {
+	active := func(text string) {
+		if _, err := saveActive([]rules.File{{Name: "rules", Text: text}}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write("network fw\n")
 	if err := saveOpen([]string{"fw"}, []string{"docker0", "br-bbbbbbbbbbbb"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := bootRuleset().Open; len(got) != 0 {
+		t.Errorf("open = %v without active rules, want none", got)
+	}
+	active("network fw\n")
+	// Edited rules that weren't applied don't count.
+	if err := os.WriteFile(rulesPath, []byte("network fw\nnetwork two\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if got := bootRuleset().Open; !slices.Equal(got, []string{"docker0", "br-bbbbbbbbbbbb"}) {
 		t.Errorf("open = %v, want the recorded bridges", got)
 	}
 	// A record made for other networks opens nothing.
-	write("network fw\nnetwork two\n")
+	active("network fw\nnetwork two\n")
 	if got := bootRuleset().Open; len(got) != 0 {
 		t.Errorf("open = %v for a record of other networks, want none", got)
-	}
-	// Invalid edited rules fall back to the active ones; none: nothing opens.
-	write("network fw\nbogus\n")
-	if got := bootRuleset().Open; len(got) != 0 {
-		t.Errorf("open = %v with invalid rules and no active ones, want none", got)
-	}
-	if _, err := saveActive([]rules.File{{Name: "rules", Text: "network fw\n"}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := bootRuleset().Open; len(got) != 2 {
-		t.Errorf("open = %v with invalid rules, want the active rules' record", got)
 	}
 }
 

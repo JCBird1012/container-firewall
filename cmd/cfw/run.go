@@ -54,13 +54,8 @@ func cmdRun() error {
 	// ones reconnect.
 	_, hash, err := loadActive()
 	cutAll := err != nil || readApplied() != hash
-	// At start, the rules being edited are applied if they are valid. After
-	// that, only cfw apply changes them.
-	if errs := refreshActive(); len(errs) > 0 {
-		for _, e := range errs {
-			logf("error: rules: %s", e)
-		}
-		logf("error: the rules in %s have errors, so the rules last applied are used", filepath.Dir(rulesPath))
+	if files, err := readRules(""); err == nil && !sameAsActive(files) {
+		logf("note: the rules in %s were edited but not applied; cfw diff shows how, and cfw apply applies them", filepath.Dir(rulesPath))
 	}
 	dc, err := newEngine()
 	if err != nil {

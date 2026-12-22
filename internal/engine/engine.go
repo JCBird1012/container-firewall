@@ -163,12 +163,12 @@ func (c *Client) Inspect(ctx context.Context, id string) (*Container, error) {
 // follow Docker's naming, so a guess would leave a filtered bridge open. Its
 // own API has them; without one, this fails rather than guess.
 func (c *Client) Networks(ctx context.Context) ([]Network, error) {
-	podman, err := c.isPodman(ctx)
+	v, err := c.Version(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var ns []Network
-	if !podman {
+	if !v.Podman() {
 		return ns, c.get(ctx, "/networks", &ns)
 	}
 	if err := c.get(ctx, "/v5.0.0/libpod/networks/json", &ns); err != nil {
@@ -182,23 +182,18 @@ func (c *Client) Networks(ctx context.Context) ([]Network, error) {
 	return ns, nil
 }
 
-// isPodman reports whether the engine is Podman. It fails if that can't be
-// told, since taking Podman for Docker would leave containers unfiltered.
-func (c *Client) isPodman(ctx context.Context) (bool, error) {
-	v, err := c.Version(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !v.Podman() && !v.has("Engine") {
-		return false, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
-	}
-	return v.Podman(), nil
-}
-
-// Version returns the engine's version.
+// Version returns the engine's version. It fails if the engine is neither
+// Docker nor Podman, since taking Podman for Docker would leave containers
+// unfiltered.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var v Version
-	return v, c.get(ctx, "/version", &v)
+	if err := c.get(ctx, "/version", &v); err != nil {
+		return v, err
+	}
+	if !v.Podman() && !v.has("Engine") {
+		return v, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
+	}
+	return v, nil
 }
 
 // Event is one message from the events stream.
