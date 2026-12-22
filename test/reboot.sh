@@ -1,6 +1,6 @@
 #!/bin/bash
-# Reboot scenarios. Root on a DISPOSABLE Debian 13 machine with Docker, the
-# cfw-tools image and the cfw package installed.
+# Reboot scenarios. Root on a DISPOSABLE machine with Docker, the
+# cfw-tools image and cfw installed.
 #
 #   ./reboot.sh prepare [socket]   [cfw enable]   reboot   ./reboot.sh verify
 #

@@ -1,11 +1,11 @@
 #!/bin/bash
 # Acceptance tests for cfw. Run as root on a
-# DISPOSABLE Debian 13 machine with Docker and docker compose, with the cfw
-# package NOT installed, and socat, curl, tcpdump and jq on the host:
+# DISPOSABLE machine with Docker and docker compose, with cfw NOT installed,
+# and socat, curl, tcpdump and jq on the host:
 #
-#   ./integration.sh cfw_0.1.0_amd64.deb
+#   ./integration.sh path/to/cfw
 #
-# It installs, enables, upgrades, disables and removes the package, rewrites
+# It installs, enables, upgrades and disables cfw, rewrites
 # /etc/cfw/rules (applying it with cfw apply), and runs `nft flush ruleset`. The image cfw-tools must exist:
 #   FROM alpine
 #   RUN apk add --no-cache socat curl bind-tools tcpdump iproute2
@@ -13,7 +13,8 @@
 # Reboot scenarios need a reboot in the middle; see reboot.sh.
 set -uo pipefail
 
-DEB=${1:?usage: integration.sh path/to/cfw.deb}
+NEW=${1:?usage: integration.sh path/to/cfw}
+BIN=/usr/local/bin/cfw
 IMG=${IMG:-cfw-tools}
 EXT=${EXT:-1.1.1.1}  # an internet address that answers ping and HTTP
 EXT2=${EXT2:-1.0.0.1} # another one
@@ -32,10 +33,9 @@ FAILED=0
 need=()
 for t in socat curl tcpdump jq nsenter journalctl docker; do command -v $t >/dev/null || need+=($t); done
 docker compose version >/dev/null 2>&1 || need+=("docker compose")
-[ ${#need[@]} = 0 ] || { echo "missing on the host: ${need[*]} (apt-get install socat curl tcpdump jq)"; exit 2; }
+[ ${#need[@]} = 0 ] || { echo "missing on the host: ${need[*]}"; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
-dpkg-query -W -f='${Status}' cfw 2>/dev/null | grep -q "ok installed" &&
-	{ echo "cfw is installed: run cfw disable and apt-get purge cfw first"; exit 2; }
+[ ! -e $BIN ] || { echo "cfw is installed: run cfw disable and delete $BIN first"; exit 2; }
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "image $IMG is missing (see the header)"; exit 2; }
 DIR=$(mktemp -d)
 
@@ -75,7 +75,6 @@ ip4() { ipon "$1" $NET; }
 ip6on() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").GlobalIPv6Address}}" "$1"; }
 ip6() { ip6on "$1" $NET; }
 gw() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").Gateway}}" "$1"; }
-installed() { dpkg-query -W -f='${Status}' cfw 2>/dev/null | grep "ok installed" >/dev/null; }
 key() { echo "c$(docker inspect -f '{{.Id}}' "$1" | cut -c1-16)"; }
 has_rules() { nft list chain bridge cfw "$(key "$1")_out" >/dev/null 2>&1; }
 wait_rules() {
@@ -164,21 +163,18 @@ allow [d] -> rfc1918
 allow [mh] -> internet
 allow [lanhost] -> any"
 
-say "installing the package changes no traffic"
-installed && { echo "cfw is already installed; remove it first"; exit 1; }
+say "installing changes no traffic"
 docker compose -p $P -f "$DIR/compose.yaml" up -d >/dev/null 2>&1 || exit 1
 A=acc-a-1 B=acc-b-1 L=acc-lanhost-1 D=acc-d-1 N=acc-n-1 F=acc-f-1 MH=acc-mh-1 T=acc-t-1 T2=acc-t2-1 M2=acc-m2-1
 web $N "$EXT" || { echo "the container has no internet before cfw; fix the test host"; exit 1; }
-dpkg --purge cfw >/dev/null 2>&1 # drop the rules a removed package left behind
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB" >/dev/null
-yes_ "package installed" installed
-yes_ "the package ships a rules file with no rules" sh -c "test -f $RULES && ! grep -v '^#' $RULES | grep -q ."
+rm -rf /etc/cfw /var/lib/cfw # left by an earlier run
+install -m 0755 "$NEW" $BIN || exit 1
 no_ "no table after install" nft list table bridge cfw
 yes_ "cfw.service neither enabled nor started" sh -c '! systemctl is-enabled -q cfw && ! systemctl is-active -q cfw'
 yes_ "containers still reach the internet" web $N "$EXT"
 
 say "check and enable"
-no_ "cfw enable with the shipped rules (no network)" sh -c "cfw enable >$DIR/enable 2>&1"
+no_ "cfw enable with no rules" sh -c "cfw enable >$DIR/enable 2>&1"
 printf '%s\nallow [a] -> [b]:5432, oops:\n' "$MAIN" | write_rules $RULES
 no_ "cfw enable with an error in the rules" sh -c "cfw enable >$DIR/enable 2>&1"
 yes_ "the refusal names the line" grep -q "$RULES:12: destination" "$DIR/enable"
@@ -664,15 +660,13 @@ first() { # first SERVICE FILTER: start containers, capture on lanhost's veth an
 yes_ "unmentioned: nothing but ARP and ND escapes" first fpu "not arp and not (icmp6 and (ip6[40] == 135 or ip6[40] == 136)) and not ether src $(cat /sys/class/net/"$LV"/address)$OLD"
 yes_ "allow [fpl] -> $EXT: nothing outside its rules escapes" first fpl "udp port 9998"
 
-say "removal is refused while active; an upgrade drops no allowed connection"
+say "an upgrade drops no allowed connection"
 docker exec -d $A sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 $B):5432 >/tmp/long 2>&1"
 sleep 2
-no_ "apt remove refused" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq cfw >/dev/null 2>&1"
-yes_ "still installed" installed
 PID1=$(systemctl show -p MainPID --value cfw)
-dpkg -i "$DEB" >/dev/null 2>&1
+install -m 0755 "$NEW" $BIN && systemctl restart cfw
 PID2=$(systemctl show -p MainPID --value cfw)
-yes_ "upgrade restarted cfw.service ($PID1 -> $PID2)" test "$PID1" != "$PID2" -a "$PID2" != 0
+yes_ "cfw.service restarted ($PID1 -> $PID2)" test "$PID1" != "$PID2" -a "$PID2" != 0
 yes_ "upgrade kept the edited rules" grep -q "^network $NET" $RULES
 C1=$(docker exec $A grep -c tick /tmp/long)
 sleep 2
@@ -714,13 +708,13 @@ yes_ "the drop-in's cfw init loaded the table" sh -c "nft list table bridge cfw 
 yes_ "it leaves the recorded bridges open" sh -c "nft list set bridge cfw open_bridges | grep -q docker0"
 yes_ "a container on the default bridge reaches the internet" docker run --rm "$IMG" curl -s -m5 -o /dev/null "http://$EXT/"
 
-say "disable and remove"
+say "disable"
 yes_ "cfw disable" cfw disable
 no_ "table gone" nft list table bridge cfw
 no_ "drop-in gone" test -f /etc/systemd/system/docker.service.d/cfw.conf
 docker compose -p $P -f "$DIR/compose.yaml" up -d >/dev/null 2>&1
 yes_ "an unmentioned container reaches the internet again" web $N "$EXT"
-yes_ "apt remove works when disabled" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq cfw >/dev/null 2>&1"
+rm -f $BIN
 
 echo
 [ $FAILED = 0 ] && echo "ACCEPTANCE: all checks passed" || echo "ACCEPTANCE: FAILURES"

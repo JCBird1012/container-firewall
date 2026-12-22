@@ -1,2 +1,0 @@
-build/cfw usr/sbin
-debian/modules-load/cfw.conf usr/lib/modules-load.d

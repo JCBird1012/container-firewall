@@ -195,8 +195,8 @@ on an unfiltered network, cfw drops its traffic there instead, since it can't
 apply the rules (see [Limitations](#limitations) for the exceptions).
 
 A rule between containers works only if they share a listed network. Docker
-isolates bridge networks from each other; Podman doesn't by default, but cfw
-still blocks traffic routed from another network to a filtered container.
+isolates bridge networks from each other, and so does Podman (tested with
+Netavark 2.1).
 
 ### Network settings
 

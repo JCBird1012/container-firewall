@@ -30,16 +30,21 @@ manage, no fixed addresses, and no changes to your Compose files.
 - Rootful Podman or Docker, with bridge networks
 - `nft` and `conntrack` (usually packaged as `nftables` and `conntrack-tools`)
 - The `nf_conntrack_bridge` and `nft_meta_bridge` kernel modules
-- Go 1.24 or later, to build
 
 ## Install
 
+Download a binary from the
+[releases](https://github.com/JCBird1012/container-firewall/releases), or build
+it with Go 1.24 or later:
+
 ```sh
-make
-sudo make install
+go install github.com/JCBird1012/container-firewall/cmd/cfw@latest
+sudo install -m 0755 "$(go env GOPATH)/bin/cfw" /usr/local/bin/cfw
 ```
 
-This doesn't filter anything yet.
+This doesn't filter anything until you run `cfw enable`, which also installs the
+systemd units. To upgrade, replace the binary and run
+`sudo systemctl restart cfw`.
 
 ## Getting started
 
@@ -73,13 +78,14 @@ add `network NAME trusted` so it keeps working there.
 ## Documentation
 
 - [Reference](docs/reference.md): rule syntax, network modes, limitations
+- [Example rules](docs/example.rules)
 - [How it works](docs/how-it-works.md)
 
 ## Uninstall
 
 ```sh
 sudo cfw disable
-sudo make uninstall
+sudo rm /usr/local/bin/cfw
 ```
 
 ## Development

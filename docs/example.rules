@@ -1,7 +1,7 @@
-# cfw rules. See /usr/share/doc/cfw/README.md.
+# Example rules for /etc/cfw/rules. See docs/reference.md.
 #
-# cfw filters the containers on the Podman or Docker networks named here. Containers on
-# them can't reach anything, and nothing can reach them, unless a rule below
+# cfw filters the containers on the Podman or Docker networks named here.
+# Containers on them can't reach anything, and nothing can reach them, unless a rule below
 # allows it. Other networks are left alone.
 #
 #   network NAME [trusted|partial]   (one line per filtered network)

@@ -1,0 +1,112 @@
+name: build
+
+# Tests every push and pull request. A tag vX.Y.Z also publishes the binaries
+# as a GitHub release.
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: No third-party Go modules
+        run: |
+          if grep -q '^require' go.mod || [ -e go.sum ]; then
+            echo "go.mod must have no require lines and there must be no go.sum"; exit 1
+          fi
+      - name: Unit tests
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - name: Build binaries
+        run: |
+          version=dev
+          [ "$GITHUB_REF_TYPE" != tag ] || version=$GITHUB_REF_NAME
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" \
+              -o dist/cfw-linux-$arch ./cmd/cfw
+          done
+          cd dist && sha256sum cfw-* > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: binaries
+          path: dist/
+          if-no-files-found: error
+
+  # Needs root and a real kernel with nf_conntrack_bridge.
+  integration:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: binaries
+          path: dist
+      - name: Install test tools
+        run: sudo apt-get update && sudo apt-get install -y nftables conntrack tcpdump jq socat
+      # GitHub's runners drop outbound ICMP, and the tests ping 1.1.1.1 and
+      # 1.0.0.1. Route both to a namespace that answers ping and HTTP, so the
+      # containers reach them through Docker's NAT like real internet hosts.
+      - name: Stand in for the internet test hosts
+        run: |
+          sudo ip netns add ext
+          sudo ip link add ext0 type veth peer name ext1 netns ext
+          sudo ip addr add 192.0.2.1/30 dev ext0
+          sudo ip link set ext0 up
+          sudo ip -n ext addr add 192.0.2.2/30 dev ext1
+          sudo ip -n ext addr add 1.1.1.1/32 dev lo
+          sudo ip -n ext addr add 1.0.0.1/32 dev lo
+          sudo ip -n ext link set lo up
+          sudo ip -n ext link set ext1 up
+          sudo ip -n ext route add default via 192.0.2.1
+          sudo ip route add 1.1.1.1/32 via 192.0.2.2
+          sudo ip route add 1.0.0.1/32 via 192.0.2.2
+          mkdir -p "$RUNNER_TEMP/www"
+          sudo setsid nohup ip netns exec ext python3 -m http.server 80 \
+            --directory "$RUNNER_TEMP/www" >"$RUNNER_TEMP/http.log" 2>&1 < /dev/null &
+          sleep 1
+          ping -c1 -W3 1.1.1.1 && curl -sf -m5 -o /dev/null http://1.0.0.1/
+      - name: Build the test image
+        run: printf 'FROM alpine:3.22\nRUN apk add --no-cache socat curl bind-tools tcpdump iproute2\n' | docker build -q -t cfw-tools -
+      - name: Gate test
+        run: |
+          sudo PRIO=-150 test/gate.sh q1
+          sudo PRIO=-150 N=200 test/gate.sh first
+      - name: Acceptance tests
+        run: chmod +x dist/cfw-linux-amd64 && sudo test/integration.sh dist/cfw-linux-amd64
+      - name: Unit tests as root, against the real nft
+        run: |
+          sudo CFW_TEST_APPLY=1 "$(command -v go)" test ./internal/nft/
+
+  podman:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: sudo modprobe -a nf_conntrack_bridge nft_meta_bridge
+      - run: sudo env "PATH=$PATH" test/podman.sh
+
+  release:
+    needs: [build, integration, podman]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: binaries
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes

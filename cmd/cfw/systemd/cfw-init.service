@@ -1,0 +1,16 @@
+[Unit]
+Description=cfw: block containers until their rules are loaded
+Documentation=https://github.com/JCBird1012/container-firewall
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service nftables.service
+Before=podman.socket podman.service podman-restart.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/cfw init
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=podman.socket podman.service podman-restart.service

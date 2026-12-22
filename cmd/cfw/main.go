@@ -11,7 +11,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,49 +25,8 @@ import (
 var (
 	version     = "dev"
 	engineSocks = []string{"/var/run/docker.sock", "/run/podman/podman.sock"}
-	dropIn      = "/etc/systemd/system/docker.service.d/cfw.conf"
-	// Podman has no daemon to hook into: a unit loads the base table at boot,
-	// and a hook does before any container starts, however it is started.
-	initUnit  = "/etc/systemd/system/cfw-init.service"
-	hookFile  = "/etc/containers/oci/hooks.d/cfw.json"
-	systemctl = "/usr/bin/systemctl"
+	systemctl   = "/usr/bin/systemctl"
 )
-
-const initUnitText = `# Written by "cfw enable"; removed by "cfw disable".
-[Unit]
-Description=cfw: block containers until their rules are loaded
-DefaultDependencies=no
-After=local-fs.target systemd-modules-load.service nftables.service
-Before=podman.socket podman.service podman-restart.service shutdown.target
-Conflicts=shutdown.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/sbin/cfw init
-
-[Install]
-WantedBy=multi-user.target
-RequiredBy=podman.socket podman.service podman-restart.service
-`
-
-const hookText = `{
-  "version": "1.0.0",
-  "hook": { "path": "/usr/sbin/cfw", "args": ["cfw", "init"], "timeout": 60 },
-  "when": { "always": true },
-  "stages": ["createRuntime"]
-}
-`
-
-const dropInText = `# Written by "cfw enable"; removed by "cfw disable".
-# Loads cfw's base table before Docker starts, so no container is ever
-# unfiltered. If it fails, Docker does not start.
-[Unit]
-After=nftables.service
-
-[Service]
-ExecStartPre=/usr/sbin/cfw init
-`
 
 const usage = `usage: cfw <command>
 
@@ -80,7 +38,7 @@ const usage = `usage: cfw <command>
   disable        stop filtering
   version        print the version
 
-See cfw(8).
+See https://github.com/JCBird1012/container-firewall.
 `
 
 func logf(format string, a ...any) { log.Printf(format, a...) }
@@ -125,7 +83,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "version":
-		fmt.Println(version)
+		fmt.Println(cfwVersion())
 	default:
 		fs.Usage()
 		os.Exit(2)
@@ -518,6 +476,10 @@ func cmdEnable() error {
 	if serviceActive() {
 		return errors.New("cfw is already enabled; use cfw apply to apply edited rules")
 	}
+	bin, err := ownPath()
+	if err != nil {
+		return err
+	}
 	p, err := kernelProblem()
 	if err != nil {
 		return err
@@ -539,24 +501,8 @@ func cmdEnable() error {
 	if err := initLive(); err != nil {
 		return err
 	}
-	write := map[string]string{dropIn: dropInText}
-	cmds := [][]string{{"daemon-reload"}, {"enable", "--now", "cfw.service"}}
-	if v.Podman() {
-		write = map[string]string{initUnit: initUnitText, hookFile: hookText}
-		cmds = slices.Insert(cmds, 1, []string{"enable", "--now", "cfw-init.service"})
-	}
-	for path, text := range write {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-			return err
-		}
-	}
-	for _, args := range cmds {
-		if err := systemd(args...); err != nil {
-			return err
-		}
+	if err := install(bin, v.Podman()); err != nil {
+		return err
 	}
 	logf("cfw is enabled")
 	return nil
@@ -601,21 +547,10 @@ func serviceActive() bool {
 }
 
 func cmdDisable() error {
-	if err := systemd("disable", "--now", "cfw.service"); err != nil {
-		return err
+	if !isActive() {
+		return errors.New("cfw is not enabled")
 	}
-	if _, err := os.Stat(initUnit); err == nil {
-		// Not --now: Podman's units require it, so they would stop too.
-		if err := systemd("disable", "cfw-init.service"); err != nil {
-			return err
-		}
-	}
-	for _, path := range []string{dropIn, initUnit, hookFile} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	if err := systemd("daemon-reload"); err != nil {
+	if err := uninstall(); err != nil {
 		return err
 	}
 	if err := nft.Delete(); err != nil && !errors.Is(err, nft.ErrNoTable) {
@@ -634,7 +569,7 @@ func systemd(args ...string) error {
 }
 
 func isActive() bool {
-	for _, path := range []string{dropIn, initUnit} {
+	for _, path := range []string{dropIn, hookFile} {
 		if _, err := os.Stat(path); err == nil {
 			return true
 		}

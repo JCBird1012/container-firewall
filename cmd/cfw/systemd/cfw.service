@@ -1,6 +1,6 @@
 [Unit]
-Description=cfw: keep container firewall rules in line with Docker
-Documentation=file:/usr/share/doc/cfw/README.md
+Description=cfw: keep container firewall rules in line with the running containers
+Documentation=https://github.com/JCBird1012/container-firewall
 After=docker.service podman.socket cfw-init.service
 # Never stop restarting: while cfw run is down, new containers stay blocked.
 StartLimitIntervalSec=0
@@ -8,16 +8,16 @@ StartLimitIntervalSec=0
 [Service]
 ExecStart=/usr/sbin/cfw run
 ExecReload=/bin/kill -HUP $MAINPID
-StateDirectory=cfw
 Restart=always
 RestartSec=1s
 
-# cfw needs the Docker socket, netlink and CAP_NET_ADMIN, nothing else. It
+# cfw needs the engine's socket, netlink and CAP_NET_ADMIN, nothing else. It
 # finds veths through netlink namespace IDs, so it never enters a namespace.
 CapabilityBoundingSet=CAP_NET_ADMIN
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 NoNewPrivileges=yes
 ProtectSystem=strict
+ReadWritePaths=/var/lib/cfw
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

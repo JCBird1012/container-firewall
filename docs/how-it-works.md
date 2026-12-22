@@ -346,7 +346,7 @@ tracked connections of every filtered container, so forbidden ones are cut
 and allowed ones reconnect. It then writes the `docker.service` drop-in and enables and starts
 `cfw.service`.
 
-`cfw disable` stops and disables `cfw.service`, removes the drop-in, then
+`cfw disable` stops and disables `cfw.service`, removes what it installed, then
 deletes the table.
 
 Image builds on a filtered network don't work: their ports have no container
@@ -371,18 +371,22 @@ Docker reports a starting container about a second after its process starts,
 and cfw can only open its allowed traffic then. Dropped TCP connection
 attempts are retried after about a second.
 
-## Package
+## Installed files
 
-`cfw`, for amd64 and arm64. `Depends: nftables, conntrack`,
-`Recommends: docker-ce | docker.io`. It installs `/usr/sbin/cfw`,
-`cfw.service`, `/etc/cfw/rules` (a conffile with commented examples) and
-`/usr/lib/modules-load.d/cfw.conf` (loads `nf_conntrack_bridge`).
+cfw is one binary. `cfw enable` writes the rest, with the binary's own path in
+it, and `cfw disable` removes it:
 
-- **Install** activates nothing, even after a reboot.
-- **Upgrade** restarts `cfw.service` only if it is running. The table stays
-  in the kernel throughout, so no allowed connection drops.
-- **Remove** is refused while cfw is active, since the drop-in would point at
-  a missing binary.
+- `/etc/systemd/system/cfw.service`, and with Podman `cfw-init.service`. If a
+  package ships them in `/usr/lib/systemd/system`, those are used instead.
+- `/etc/modules-load.d/cfw.conf`
+- Docker: `/etc/systemd/system/docker.service.d/cfw.conf`
+- Podman: `/etc/containers/oci/hooks.d/cfw.json`, and
+  `/etc/containers/containers.conf.d/cfw.conf`, which has Podman read hooks
+  from there. `podman.service` is restarted to pick it up; containers keep
+  running.
+
+Root runs the binary at every boot, so `cfw enable` refuses one that another
+user could replace, or that is in a home directory.
 
 ## Tests
 
@@ -394,7 +398,9 @@ attempts are retried after about a second.
   never escaping, DNS through the veth). At start, `cfw run` warns if
   Docker's major version isn't one this test has passed on.
 - `test/integration.sh` and `test/reboot.sh`: end-to-end behaviour, including
-  every guarantee above, across reboots, upgrades and package removal.
+  every guarantee above, across reboots and upgrades.
 
-All three scripts need root on a disposable Debian 13 machine;
-`test/vm.sh` creates one.
+These need root on a disposable machine with Docker; `test/vm.sh` creates
+  one.
+- `test/podman.sh`: the same for Podman, including a reboot, in a disposable
+  container.

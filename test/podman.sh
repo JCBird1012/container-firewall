@@ -19,13 +19,12 @@ if [ "${1:-}" != inside ]; then
 	arch=$(podman info --format '{{.Host.Arch}}')
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$T/cfw" ./cmd/cfw || exit 1
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$T/nft.test" ./internal/nft || exit 1
-	cp test/podman.sh debian/cfw.service "$T/"
+	cp test/podman.sh "$T/"
 	cp -r internal/nft/testdata "$T/testdata"
 	cat >"$T/Containerfile" <<-'F'
 		FROM quay.io/podman/stable:latest
 		RUN dnf install -y -q systemd nftables conntrack-tools iproute jq && dnf clean all
-		COPY cfw /usr/sbin/cfw
-		COPY cfw.service /usr/lib/systemd/system/cfw.service
+		COPY cfw /usr/local/bin/cfw
 		COPY podman.sh nft.test /test/
 		COPY testdata /test/testdata
 		CMD ["/sbin/init"]
@@ -55,7 +54,7 @@ t() { ok "$(get "$2" "$3")" "$1" "$1: ${4:-$2 -> $3}"; }
 wait_rules() { for _ in $(seq 40); do nft list table bridge cfw 2>/dev/null | grep -q "jump c" && sleep 1 && return; sleep .5; done; echo "FAIL  rules never loaded"; F=$((F + 1)); }
 
 suite() {
-	nginx=$(ip4 nginx shared) vault=$(ip4 vault shared) app=$(ip4 app shared) other=$(ip4 other shared) redis=$(ip4 redis private)
+	nginx=$(ip4 nginx shared) vault=$(ip4 vault shared) app=$(ip4 app shared) other=$(ip4 other shared) redis=$(ip4 redis backend)
 	say "$1: partial network"
 	t open nginx "http://$vault/" "allowed container -> enforced container"
 	t open nginx "http://[$(ip6 vault shared)]/" "allowed container -> enforced container, IPv6"
@@ -70,7 +69,7 @@ suite() {
 	say "$1: trusted network"
 	t open app "http://$redis/" "inside, by address"
 	t open app "http://redis/" "inside, by name"
-	t open redis "http://$(ip4 app private):81/" "inside, other direction and port"
+	t open redis "http://$(ip4 app backend):81/" "inside, other direction and port"
 	t open nginx "http://$app/" "allowed from the shared network"
 	t blocked other "http://$app/" "not allowed from the shared network"
 	t blocked other "http://$redis/" "from outside, routed"
@@ -91,7 +90,7 @@ if [ "$2" = main ]; then
 	systemctl enable -q --now podman.socket podman-restart.service
 	podman pull -q $I >/dev/null || exit 1
 	podman network create --ipv6 shared >/dev/null
-	podman network create private >/dev/null
+	podman network create backend >/dev/null
 	podman network create elsewhere >/dev/null
 	podman network create strict >/dev/null
 	podman network create --internal inner >/dev/null
@@ -99,9 +98,9 @@ if [ "$2" = main ]; then
 	podman run -d --name hostsrv $R --network host $I sh -c 'mkdir -p /w; echo ok >/w/index.html; exec httpd -f -p 8099 -h /w' >/dev/null
 	run nginx $R --network shared
 	run vault $R --network shared
-	run app $R --network shared --network private
+	run app $R --network shared --network backend
 	run other $R --network shared --network elsewhere
-	run redis $R --network private
+	run redis $R --network backend
 	run loose $R --network elsewhere
 	run vault2 $R --network strict
 	run named $R --network strict
@@ -112,11 +111,11 @@ if [ "$2" = main ]; then
 	t open other "http://$(ip4 vault shared)/"
 	t open vault "http://$(ip4 other shared)/"
 	t open redis "http://$HOSTIP:8099/"
-	t open other "http://$(ip4 redis private)/" "other -> redis, routed between networks"
+	t blocked other "http://$(ip4 redis backend)/" "other -> redis, which Podman isolates"
 	mkdir -p /etc/cfw/rules.d
 	cat >/etc/cfw/rules <<-R
 		network shared partial
-		network private trusted
+		network backend trusted
 		network inner trusted
 		network strict
 		enforce [vault]
@@ -126,7 +125,8 @@ if [ "$2" = main ]; then
 	R
 	cfw check | sed 's/^/    /'
 	cfw enable || exit 1
-	wait_rules
+	wait_rules; sleep 3
+	ok "$(systemctl show -P NRestarts cfw.service) $(systemctl is-active cfw.service)" "0 active" "cfw.service is running"
 	suite enabled
 	t open in1 "http://in2/" "trusted internal network, by name"
 
@@ -142,7 +142,7 @@ if [ "$2" = main ]; then
 
 	say "enforcing one more container"
 	t open other "http://$(ip4 nginx shared)/" "before"
-	podman exec -d other sh -c "nc $(ip4 nginx shared) 81"; sleep 1
+	podman exec -d other sh -c "sleep 300 | nc $(ip4 nginx shared) 81"; sleep 1
 	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 1 "control: a connection is held open"
 	sed -i 's/^enforce .*/enforce [vault], [nginx]/' /etc/cfw/rules
 	cfw diff | sed 's/^/    /'
@@ -180,7 +180,7 @@ else
 	say "disable"
 	cfw disable
 	ok "$(systemctl is-active podman.socket)" active "Podman's socket still up"
-	ok "$(ls /etc/systemd/system/cfw-init.service /etc/containers/oci/hooks.d/cfw.json 2>/dev/null | wc -l)" 0 "files left"
+	ok "$(ls /etc/systemd/system/cfw*.service /etc/containers/oci/hooks.d/cfw.json /etc/containers/containers.conf.d/cfw.conf /etc/modules-load.d/cfw.conf 2>/dev/null | wc -l)" 0 "files left"
 	t open other "http://$(ip4 vault shared)/" "everything open again"
 	run after --network shared
 	t open after "http://$(ip4 vault shared)/" "new containers start"
