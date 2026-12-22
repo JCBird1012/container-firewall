@@ -24,11 +24,41 @@ import (
 )
 
 var (
-	version    = "dev"
-	dockerSock = "/var/run/docker.sock"
-	dropIn     = "/etc/systemd/system/docker.service.d/dfw.conf"
-	systemctl  = "/usr/bin/systemctl"
+	version     = "dev"
+	engineSocks = []string{"/var/run/docker.sock", "/run/podman/podman.sock"}
+	dropIn      = "/etc/systemd/system/docker.service.d/dfw.conf"
+	// Podman has no daemon to hook into: a unit loads the base table at boot,
+	// and a hook does before any container starts, however it is started.
+	initUnit  = "/etc/systemd/system/dfw-init.service"
+	hookFile  = "/etc/containers/oci/hooks.d/dfw.json"
+	systemctl = "/usr/bin/systemctl"
 )
+
+const initUnitText = `# Written by "dfw enable"; removed by "dfw disable".
+[Unit]
+Description=dfw: block containers until their rules are loaded
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service nftables.service
+Before=podman.socket podman.service podman-restart.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/dfw init
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=podman.socket podman.service podman-restart.service
+`
+
+const hookText = `{
+  "version": "1.0.0",
+  "hook": { "path": "/usr/sbin/dfw", "args": ["dfw", "init"], "timeout": 60 },
+  "when": { "always": true },
+  "stages": ["createRuntime"]
+}
+`
 
 const dropInText = `# Written by "dfw enable"; removed by "dfw disable".
 # Loads dfw's base table before Docker starts, so no container is ever
@@ -186,7 +216,7 @@ func initLive() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, docker.New(dockerSock), cfg, nil)
+	w, err := gather(ctx, docker.New(engineSocks...), cfg, nil)
 	if err != nil {
 		return fmt.Errorf("can't read Docker, nothing was changed: %w", err)
 	}
@@ -253,13 +283,13 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := docker.New(dockerSock)
+	dc := docker.New(engineSocks...)
 	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	if v, err := dc.Version(ctx); err == nil {
-		checkDockerVersion(v.Version)
+		checkEngineVersion(v)
 	}
 	// As dfw enable would judge them; a running dfw keeps open those it
 	// already opened.
@@ -305,7 +335,7 @@ func cmdStats(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, docker.New(dockerSock), cfg, nil)
+	w, err := gather(ctx, docker.New(engineSocks...), cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -337,6 +367,9 @@ func (w *world) show(counts map[string]uint64) string {
 	rows := map[*ctr][]row{}
 	var wp, wo, wc int // column widths, the same throughout
 	for _, c := range w.ctrs {
+		if c.open {
+			continue
+		}
 		for _, x := range []struct {
 			dir string
 			es  []rules.Entry
@@ -387,7 +420,11 @@ func (w *world) show(counts map[string]uint64) string {
 			p("\n")
 		}
 		if br, ok := w.bridges[n]; ok {
-			p("network %s (bridge %s)\n", n, br)
+			mode := ""
+			if m := w.cfg.Modes[n]; m != "" {
+				mode = ", " + m
+			}
+			p("network %s (bridge %s%s)\n", n, br, mode)
 		} else {
 			p("warning: network %s doesn't exist; its containers will be filtered once it does\n", n)
 		}
@@ -401,6 +438,9 @@ func (w *world) show(counts map[string]uint64) string {
 			}
 			shown[c] = n
 			p("\n  [%s]\n", c.name)
+			if c.open {
+				p("    not enforced: everything is allowed\n")
+			}
 			if counts == nil {
 				for _, port := range c.ports {
 					line := fmt.Sprintf("    port   %s  %s ", w.byIndex[port.Ifindex].Name, port.MAC)
@@ -492,16 +532,28 @@ func cmdEnable() error {
 	if _, err := saveActive(files); err != nil {
 		return err
 	}
+	v, err := docker.New(engineSocks...).Version(context.Background())
+	if err != nil {
+		return err
+	}
 	if err := initLive(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
-		return err
+	write := map[string]string{dropIn: dropInText}
+	cmds := [][]string{{"daemon-reload"}, {"enable", "--now", "dfw.service"}}
+	if v.Podman() {
+		write = map[string]string{initUnit: initUnitText, hookFile: hookText}
+		cmds = slices.Insert(cmds, 1, []string{"enable", "--now", "dfw-init.service"})
 	}
-	if err := os.WriteFile(dropIn, []byte(dropInText), 0o644); err != nil {
-		return err
+	for path, text := range write {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			return err
+		}
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", "dfw.service"}} {
+	for _, args := range cmds {
 		if err := systemd(args...); err != nil {
 			return err
 		}
@@ -552,8 +604,16 @@ func cmdDisable() error {
 	if err := systemd("disable", "--now", "dfw.service"); err != nil {
 		return err
 	}
-	if err := os.Remove(dropIn); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if _, err := os.Stat(initUnit); err == nil {
+		// Not --now: Podman's units require it, so they would stop too.
+		if err := systemd("disable", "dfw-init.service"); err != nil {
+			return err
+		}
+	}
+	for _, path := range []string{dropIn, initUnit, hookFile} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	if err := systemd("daemon-reload"); err != nil {
 		return err
@@ -574,8 +634,10 @@ func systemd(args ...string) error {
 }
 
 func isActive() bool {
-	if _, err := os.Stat(dropIn); err == nil {
-		return true
+	for _, path := range []string{dropIn, initUnit} {
+		if _, err := os.Stat(path); err == nil {
+			return true
+		}
 	}
 	_, err := nft.List(nil)
 	return !errors.Is(err, nft.ErrNoTable)

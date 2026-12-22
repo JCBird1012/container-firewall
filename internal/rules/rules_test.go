@@ -358,3 +358,39 @@ func TestSubtractBrute(t *testing.T) {
 		}
 	}
 }
+
+func TestModes(t *testing.T) {
+	parse := func(s string) Config { return ParseConfig([]File{{"r", s}}) }
+	c := parse("network a partial\nnetwork b trusted\nnetwork c\nenforce [x], [y]\n")
+	if len(c.Errors) != 0 || strings.Join(c.Networks, ",") != "a,b,c" || c.Modes["a"] != Partial || c.Modes["b"] != Trusted || c.Modes["c"] != "" {
+		t.Fatalf("got %+v", c)
+	}
+	for _, tc := range []struct {
+		name, service string
+		networks      []string
+		want          bool
+	}{
+		{"z", "", []string{"a"}, true},
+		{"x", "", []string{"a"}, false},
+		{"p-y-1", "y", []string{"a"}, false},
+		{"z", "", []string{"b"}, false},
+		{"z", "", []string{"a", "b"}, false},
+		{"z", "", []string{"a", "c"}, false},
+	} {
+		if got := c.LeftAlone(tc.name, tc.service, tc.networks); got != tc.want {
+			t.Errorf("LeftAlone(%s, %v) = %v", tc.name, tc.networks, got)
+		}
+	}
+	if c.Names()["y"] != "r:4" {
+		t.Errorf("names = %v, want enforced ones too", c.Names())
+	}
+	for _, bad := range []string{
+		"network a open", "network a partial x", "network a\nnetwork a partial", "network a\nenforce [x]",
+		"network a partial\nenforce x", "network a partial\nenforce [x]:80", "network a partial\nenforce",
+		"network a trusted\nallow [x] -> trusted",
+	} {
+		if len(parse(bad).Errors) == 0 {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}

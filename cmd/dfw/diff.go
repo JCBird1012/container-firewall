@@ -39,7 +39,7 @@ func cmdDiff(file string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := docker.New(dockerSock)
+	dc := docker.New(engineSocks...)
 	was, err := gather(ctx, dc, old, nil)
 	if err != nil {
 		return err

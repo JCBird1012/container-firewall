@@ -11,20 +11,27 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"time"
 )
 
-// Client talks to the Docker daemon over its Unix socket.
+// Client talks to the engine over its Unix socket.
 type Client struct {
 	hc     *http.Client // requests with a timeout
 	stream *http.Client // the events stream, which never ends
-	podman *bool        // whether Podman answers; nil until known
 }
 
-// New returns a client for the socket at path.
-func New(path string) *Client {
+// New returns a client for the first of paths that exists.
+func New(paths ...string) *Client {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			path := paths[0]
+			for _, p := range paths {
+				if _, err := os.Stat(p); err == nil {
+					path = p
+					break
+				}
+			}
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},
 		MaxIdleConns: 4,
@@ -108,13 +115,26 @@ type Network struct {
 	Name    string
 	Driver  string
 	Options map[string]string
-	Bridge  string `json:"network_interface"` // Podman only
+	// From Podman only.
+	Bridge     string `json:"network_interface"`
+	DNSEnabled bool   `json:"dns_enabled"` // its resolver listens on the gateways
+	Subnets    []struct{ Gateway string }
 }
 
 // Version is the engine's version information.
 type Version struct {
 	Version    string
 	Components []struct{ Name string }
+}
+
+// Podman reports whether the engine is Podman.
+func (v Version) Podman() bool {
+	for _, x := range v.Components {
+		if x.Name == "Podman Engine" {
+			return true
+		}
+	}
+	return false
 }
 
 // Running lists the IDs of running containers attached to any of networks.
@@ -171,21 +191,14 @@ func (c *Client) Networks(ctx context.Context) ([]Network, error) {
 // isPodman reports whether the engine is Podman. It fails if that can't be
 // told, since taking Podman for Docker would leave containers unfiltered.
 func (c *Client) isPodman(ctx context.Context) (bool, error) {
-	if c.podman == nil {
-		v, err := c.Version(ctx)
-		if err != nil {
-			return false, err
-		}
-		if len(v.Components) == 0 {
-			return false, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
-		}
-		podman := false
-		for _, x := range v.Components {
-			podman = podman || x.Name == "Podman Engine"
-		}
-		c.podman = &podman
+	v, err := c.Version(ctx)
+	if err != nil {
+		return false, err
 	}
-	return *c.podman, nil
+	if len(v.Components) == 0 {
+		return false, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
+	}
+	return v.Podman(), nil
 }
 
 // Version returns the engine's version.

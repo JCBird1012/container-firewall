@@ -17,6 +17,7 @@ const (
 	ZoneDNS      = "dns"
 	ZoneRFC1918  = "rfc1918"
 	ZoneAny      = "any"
+	ZoneTrusted  = "trusted" // peers on trusted networks; never written in rules
 )
 
 // Protocols. ICMP stands for ICMP to IPv4 addresses and ICMPv6 to IPv6 ones.

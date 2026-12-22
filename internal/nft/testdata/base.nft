@@ -12,6 +12,9 @@ table bridge fw {
 		type ipv6_addr
 		flags interval
 	}
+	set guarded {
+		type iface_index
+	}
 	map out_by_port {
 		type iface_index : verdict
 	}
@@ -30,7 +33,7 @@ table bridge fw {
 	}
 	chain from_host {
 		type filter hook output priority -150; policy accept;
-		oifname "veth*" ip saddr @peers4 counter drop
-		oifname "veth*" ip6 saddr @peers6 counter drop
+		oif @guarded ip saddr @peers4 counter drop
+		oif @guarded ip6 saddr @peers6 counter drop
 	}
 }

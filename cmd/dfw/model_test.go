@@ -419,3 +419,47 @@ func TestSharing(t *testing.T) {
 		}
 	}
 }
+
+// Trusted and partial networks, and Podman's resolver.
+func TestModes(t *testing.T) {
+	cfg := rules.ParseConfig([]rules.File{{Name: "r", Text: "network shared partial\nnetwork priv trusted\nenforce [vault]\nallow [web] -> [vault]:80/tcp, [app]:80/tcp\n"}})
+	if len(cfg.Errors) > 0 {
+		t.Fatal(cfg.Errors)
+	}
+	mk := func(i int, name string, nets map[string]string) *ctr {
+		c := &ctr{name: name, info: &docker.Container{ID: strings.Repeat(fmt.Sprint(i), 64)}, ports: []nft.Port{{Ifindex: i}}, others: []int{i + 10}}
+		c.info.NetworkSettings.Networks = map[string]docker.Endpoint{}
+		for n, a := range nets {
+			c.info.NetworkSettings.Networks[n] = docker.Endpoint{IPAddress: a}
+			c.addrs = append(c.addrs, netip.MustParseAddr(a))
+		}
+		c.setRules(cfg)
+		return c
+	}
+	w := &world{cfg: cfg, ctrs: []*ctr{
+		mk(1, "web", map[string]string{"shared": "10.0.0.1"}),
+		mk(2, "vault", map[string]string{"shared": "10.0.0.2"}),
+		mk(3, "app", map[string]string{"shared": "10.0.0.3", "priv": "10.1.0.3"}),
+		mk(4, "redis", map[string]string{"priv": "10.1.0.4"}),
+	}}
+	rs := w.ruleset()
+	if got := []bool{rs.Containers[0].Open, rs.Containers[1].Open, rs.Containers[2].Open, rs.Containers[3].Open}; !slices.Equal(got, []bool{true, false, false, false}) {
+		t.Errorf("open = %v, want web only", got)
+	}
+	if want := []int{12, 13, 14}; !slices.Equal(rs.Blocked, want) {
+		t.Errorf("blocked = %v, want %v: not those of the open container", rs.Blocked, want)
+	}
+	if got := fmt.Sprint(rs.Containers[2].Out.Any, rs.Containers[3].In.Any); got != "[10.1.0.4] [10.1.0.3]" {
+		t.Errorf("trusted peers = %s, want only each other's address there", got)
+	}
+	if got := rs.Containers[1].Out; len(got.Any)+len(got.Ports) != 0 {
+		t.Errorf("vault out = %v, want nothing", got)
+	}
+
+	// Enforced since it was last read: its other veths must be blocked too.
+	cfg.Enforce = append(cfg.Enforce, rules.Enforced{Name: "web"})
+	w.ctrs[0].setRules(cfg)
+	if rs := w.ruleset(); rs.Containers[0].Open || !slices.Contains(rs.Blocked, 11) {
+		t.Errorf("newly enforced: open %v, blocked %v", rs.Containers[0].Open, rs.Blocked)
+	}
+}

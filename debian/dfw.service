@@ -1,7 +1,7 @@
 [Unit]
 Description=dfw: keep container firewall rules in line with Docker
 Documentation=file:/usr/share/doc/dfw/README.md
-After=docker.service
+After=docker.service podman.socket dfw-init.service
 # Never stop restarting: while dfw run is down, new containers stay blocked.
 StartLimitIntervalSec=0
 

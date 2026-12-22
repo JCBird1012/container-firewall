@@ -27,6 +27,7 @@ func sample() Ruleset {
 	}
 	out, _ := rules.Parse("[b]:5432, 10.10.20.20, internet, [2001:db8::/32]:443/tcp, 10.20.0.0/16:icmp")
 	in, _ := rules.Parse("[b]:8080/tcp, host:80, lan:icmp")
+	anyone, _ := rules.Parse("any")
 	// Counted as dfw check shows them: by the other end.
 	count := func(es []rules.Entry, out bool, line string, idx ...int) Counted {
 		var sel []rules.Entry
@@ -51,6 +52,11 @@ func sample() Ruleset {
 		{
 			ID:    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
 			Ports: []Port{{Ifindex: 13, MAC: mac, IPv4: netip.MustParseAddr("10.201.250.9")}},
+		},
+		{
+			ID:    "00112233445566770011223344556677001122334455667700112233445566aa",
+			Ports: []Port{{Ifindex: 15, MAC: mac2, IPv4: netip.MustParseAddr("10.201.250.10"), IPv6: netip.MustParseAddr("fd00:250::a")}},
+			In:    rules.Resolve(anyone, env, false), Out: rules.Resolve(anyone, env, true), Open: true,
 		},
 	}, Peers: []netip.Addr{
 		netip.MustParseAddr("10.201.250.2"), netip.MustParseAddr("fd00:250::2"), netip.MustParseAddr("10.201.251.2"),

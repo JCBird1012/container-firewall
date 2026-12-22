@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -28,7 +29,12 @@ func TestNetworks(t *testing.T) {
 		{"no version", "", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sock := filepath.Join(t.TempDir(), "s")
+			dir, err := os.MkdirTemp("", "") // t.TempDir is too long for a socket on macOS
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			sock := filepath.Join(dir, "s")
 			l, err := net.Listen("unix", sock)
 			if err != nil {
 				t.Fatal(err)

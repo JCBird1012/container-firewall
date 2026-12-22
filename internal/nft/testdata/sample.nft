@@ -18,11 +18,18 @@ table bridge fw {
 		flags interval
 		elements = { fd00:250::2/127 }
 	}
+	set guarded {
+		type iface_index
+		elements = { 11,
+			     12,
+			     13 }
+	}
 	map out_by_port {
 		type iface_index : verdict
 		elements = { 11 : jump c0123456789abcdef_out,
 			     12 : jump c0123456789abcdef_out,
 			     13 : jump cfedcba9876543210_out,
+			     15 : jump c0011223344556677_out,
 			     14 : drop }
 	}
 	map in_by_port {
@@ -30,6 +37,7 @@ table bridge fw {
 		elements = { 11 : jump c0123456789abcdef_in,
 			     12 : jump c0123456789abcdef_in,
 			     13 : jump cfedcba9876543210_in,
+			     15 : jump c0011223344556677_in,
 			     14 : drop }
 	}
 	chain from_container {
@@ -44,8 +52,8 @@ table bridge fw {
 	}
 	chain from_host {
 		type filter hook output priority -150; policy accept;
-		oifname "veth*" ip saddr @peers4 counter drop
-		oifname "veth*" ip6 saddr @peers6 counter drop
+		oif @guarded ip saddr @peers4 counter drop
+		oif @guarded ip6 saddr @peers6 counter drop
 	}
 	counter c0123456789abcdef_out_ee817b74cafa178e { }
 	counter c0123456789abcdef_out_081239ae91cba432 { }
@@ -333,5 +341,95 @@ table bridge fw {
 		icmp type echo-request ip saddr @cfedcba9876543210_i4i accept
 		icmpv6 type echo-request ip6 saddr @cfedcba9876543210_i6i accept
 		ct mark set ct mark | 0x40000000 counter name cfedcba9876543210_in_drop drop
+	}
+	set c0011223344556677_mac {
+		type iface_index . ether_addr
+		elements = { 15 . 02:42:0a:c9:fb:02 }
+	}
+	set c0011223344556677_arp {
+		type iface_index . ether_addr . ipv4_addr
+		elements = { 15 . 02:42:0a:c9:fb:02 . 10.201.250.10 }
+	}
+	set c0011223344556677_ip4 {
+		type iface_index . ipv4_addr
+		elements = { 15 . 10.201.250.10 }
+	}
+	set c0011223344556677_ip6 {
+		type iface_index . ipv6_addr
+		elements = { 15 . fd00:250::a }
+	}
+	set c0011223344556677_nd {
+		type iface_index . ipv6_addr
+		elements = { 15 . fe80::42:aff:fec9:fb02,
+			     15 . fd00:250::a }
+	}
+	set c0011223344556677_ndd {
+		type iface_index . ipv6_addr
+		flags interval
+		elements = { 15 . fe80::/10,
+			     15 . ff02::/16 }
+	}
+	set c0011223344556677_o4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/0 }
+	}
+	set c0011223344556677_o4p {
+		type ipv4_addr . inet_proto . inet_service
+		flags interval
+	}
+	set c0011223344556677_o6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::/0 }
+	}
+	set c0011223344556677_o6p {
+		type ipv6_addr . inet_proto . inet_service
+		flags interval
+	}
+	set c0011223344556677_o4i {
+		type ipv4_addr
+		flags interval
+	}
+	set c0011223344556677_o6i {
+		type ipv6_addr
+		flags interval
+	}
+	set c0011223344556677_i4 {
+		type ipv4_addr
+		flags interval
+		elements = { 0.0.0.0/0 }
+	}
+	set c0011223344556677_i4p {
+		type ipv4_addr . inet_proto . inet_service
+		flags interval
+	}
+	set c0011223344556677_i6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::/0 }
+	}
+	set c0011223344556677_i6p {
+		type ipv6_addr . inet_proto . inet_service
+		flags interval
+	}
+	set c0011223344556677_i4i {
+		type ipv4_addr
+		flags interval
+	}
+	set c0011223344556677_i6i {
+		type ipv6_addr
+		flags interval
+	}
+	chain c0011223344556677_out {
+		iif . ether saddr != @c0011223344556677_mac drop
+		ether type arp iif . arp saddr ether . arp saddr ip != @c0011223344556677_arp drop
+		icmpv6 type nd-neighbor-advert iif . icmpv6 taddr != @c0011223344556677_nd drop
+		ether type ip iif . ip saddr != @c0011223344556677_ip4 drop
+		ether type ip6 iif . ip6 saddr != @c0011223344556677_nd drop
+		accept
+	}
+	chain c0011223344556677_in {
+		accept
 	}
 }

@@ -18,6 +18,7 @@ type Env struct {
 	HostAddrs []netip.Addr // the host's own addresses
 	Gateways  []netip.Addr // gateways of the container's filtered networks
 	DNS       []netip.Addr // the container's upstream DNS servers
+	Trusted   []netip.Addr // the other containers on its trusted networks
 }
 
 // PortKey is a protocol and port.
@@ -73,6 +74,8 @@ func Zone(zone string, env Env) []Range {
 		return everything
 	case ZoneHost:
 		return host
+	case ZoneTrusted:
+		return addrs(env.Trusted)
 	case ZoneLAN:
 		return Subtract(lanRanges, host)
 	case ZoneRFC1918:

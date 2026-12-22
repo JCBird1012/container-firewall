@@ -63,6 +63,9 @@ type Container struct {
 	ID      string // full hex ID
 	Ports   []Port
 	In, Out rules.Allow
+	// Open lets everything through but frames sent under another identity,
+	// which its peers' rules rely on. In and Out then only record that.
+	Open bool
 	// Lines to count the new connections of, as dfw check shows them.
 	CountIn, CountOut []Counted
 }
@@ -94,7 +97,9 @@ func counters(c Container) []string {
 		for _, l := range d.lines {
 			out = append(out, CounterName(c.ID, d.dir, l.Line))
 		}
-		out = append(out, CounterName(c.ID, d.dir, ""))
+		if !c.Open {
+			out = append(out, CounterName(c.ID, d.dir, ""))
+		}
 	}
 	return out
 }
@@ -228,6 +233,16 @@ func strs(rs []rules.Range, suffix string) []string {
 // chains returns a container's two chains (docs/how-it-works.md).
 func chains(c Container) (out, in []string) {
 	k := Key(c.ID)
+	if c.Open {
+		return []string{
+			"iif . ether saddr != @" + k + "_mac drop",
+			"ether type arp iif . arp saddr ether . arp saddr ip != @" + k + "_arp drop",
+			"icmpv6 type nd-neighbor-advert iif . icmpv6 taddr != @" + k + "_nd drop",
+			"ether type ip iif . ip saddr != @" + k + "_ip4 drop",
+			"ether type ip6 iif . ip6 saddr != @" + k + "_nd drop",
+			"accept",
+		}, []string{"accept"}
+	}
 	// ARP and neighbour discovery pass without rules, so they are held to
 	// their plain size and can't carry data: ARP to its 28 bytes (46 with
 	// padding), ND to 24 bytes and one 8-byte link-layer address option.
@@ -277,8 +292,8 @@ type Ruleset struct {
 	Containers []Container
 	// Peers lists the addresses of every container on the filtered networks.
 	// A container's frames reach its peers through the bridge, never through
-	// the host, so a frame the host sends into a veth from one of these
-	// addresses is spoofed: from_host drops it. Otherwise a LAN host could
+	// the host, so a frame the host sends into a filtered veth from one of
+	// these addresses is spoofed: from_host drops it. Otherwise a LAN host could
 	// send to a published port as a peer the inbound rules trust.
 	Peers []netip.Addr
 }
@@ -319,17 +334,26 @@ func peerSets(t Ruleset) []set {
 		}
 	}
 	v4, v6 := rules.Split(rules.Normalize(rs))
+	var guarded []string // the veths of every container but the open ones
+	for _, c := range t.Containers {
+		for _, p := range c.Ports {
+			if !c.Open {
+				guarded = append(guarded, strconv.Itoa(p.Ifindex))
+			}
+		}
+	}
 	return []set{
 		{name: "peers4", typ: "ipv4_addr", interval: true, elems: strs(v4, "")},
 		{name: "peers6", typ: "ipv6_addr", interval: true, elems: strs(v6, "")},
+		{name: "guarded", typ: "iface_index", elems: guarded},
 	}
 }
 
 // fromHost is the chain for frames the host sends into a bridge: routed,
 // such as to a published port, or its own.
 var fromHost = []string{
-	`oifname "veth*" ip saddr @peers4 counter drop`,
-	`oifname "veth*" ip6 saddr @peers6 counter drop`,
+	`oif @guarded ip saddr @peers4 counter drop`,
+	`oif @guarded ip6 saddr @peers6 counter drop`,
 }
 
 func openBridges(t Ruleset) []string {

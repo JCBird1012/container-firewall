@@ -26,7 +26,8 @@ type ctr struct {
 	service  string // compose service, if any
 	in, out  []rules.Entry
 	ports    []nft.Port // its veths on the filtered networks
-	blocked  []int      // its veths on other networks, always dropped
+	others   []int      // its veths on other networks, dropped unless open
+	open     bool       // not to be filtered: see rules.Config.LeftAlone
 	addrs    []netip.Addr
 	gateways []netip.Addr
 	dns      []netip.Addr
@@ -37,8 +38,9 @@ type ctr struct {
 // world is one snapshot of everything rules depend on.
 type world struct {
 	cfg       rules.Config
-	bridges   map[string]string // filtered network -> its bridge device, for those that exist
-	bridgeOf  map[string]int    // bridge network ID -> its bridge's index, for those that exist
+	bridges   map[string]string       // filtered network -> its bridge device, for those that exist
+	bridgeOf  map[string]int          // bridge network ID -> its bridge's index, for those that exist
+	resolvers map[string][]netip.Addr // network -> where Podman's resolver listens
 	open      []string
 	unlisted  []netlink.Link // bridges in open that Docker doesn't list
 	held      []string       // of those, the ones dfw run keeps blocked
@@ -95,7 +97,7 @@ func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[s
 		case prev[id] != nil:
 			// Under the current rules, so that what dfw apply revokes goes.
 			cp := *prev[id]
-			cp.in, cp.out = cfg.For(cp.name, cp.service)
+			cp.setRules(cfg)
 			c = &cp
 			w.problems = append(w.problems, fmt.Sprintf("container %s can't be read, so it keeps its veths and addresses as last read: %v", c.name, err))
 		default:
@@ -163,10 +165,16 @@ func (w *world) sharing(all []docker.Summary) map[string]string {
 // those to leave alone in w.open. It also returns the drivers by network ID.
 func (w *world) classify(nets []docker.Network) (fwIndex map[int]bool, drivers map[string]string) {
 	w.bridges, drivers = map[string]string{}, map[string]string{}
+	w.resolvers = map[string][]netip.Addr{}
 	fw, listed := map[string]bool{}, map[string]bool{}
 	byName := map[string][]string{} // bridge device -> network IDs
 	for _, n := range nets {
 		drivers[n.ID] = n.Driver
+		for _, s := range n.Subnets {
+			if a, err := netip.ParseAddr(s.Gateway); err == nil && n.DNSEnabled {
+				w.resolvers[n.Name] = append(w.resolvers[n.Name], a)
+			}
+		}
 		filtered := slices.Contains(w.cfg.Networks, n.Name)
 		if n.Driver != "bridge" {
 			if filtered {
@@ -289,7 +297,10 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 			c.warnings = append(c.warnings, fmt.Sprintf("rules naming [%s] don't match it: its compose service label says %s, but it isn't named the way Compose names that service's containers (<project>-%s-<N>), so the label could come from its image; name it [%s] instead", s, s, s, c.name))
 		}
 	}
-	c.in, c.out = cfg.For(c.name, c.service)
+	c.setRules(cfg)
+	if in, _ := cfg.For(c.name, c.service); c.open && len(in) > 0 {
+		c.warnings = append(c.warnings, "rules allow connections to it, but no enforce line names it, so everything can reach it")
+	}
 	if info.HostConfig.Privileged {
 		c.warnings = append(c.warnings, "is privileged: filtered at its veth, but it can escape to the host")
 	}
@@ -319,18 +330,23 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 		}
 	}
 	for _, n := range others {
+		if p, ok := ports[n]; ok {
+			c.others = append(c.others, p.Ifindex)
+		}
+		if c.open {
+			continue
+		}
 		d := drivers[info.NetworkSettings.Networks[n].NetworkID]
-		switch p, ok := ports[n]; {
+		switch _, ok := ports[n]; {
 		case d != "bridge":
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s (%s driver), which dfw can't filter: NOT FILTERED there", n, d))
 		case ok:
-			c.blocked = append(c.blocked, p.Ifindex)
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, which dfw doesn't filter: all its traffic there is dropped", n))
 		case err == nil:
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, but its veth there wasn't found: NOT FILTERED there", n))
 		}
 	}
-	if len(c.ports)+len(c.blocked) > 0 {
+	if len(c.ports)+len(c.others) > 0 {
 		again, err := dc.Inspect(ctx, id)
 		if err != nil {
 			return nil, err
@@ -341,7 +357,16 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 	}
 	var viaHost []string
 	c.dns, viaHost = upstreamDNS(info, defaults)
-	if len(viaHost) > 0 && len(c.out) > 0 {
+	// On networks with Podman's resolver, containers ask only that.
+	var resolvers []netip.Addr
+	for name := range info.NetworkSettings.Networks {
+		resolvers = append(resolvers, w.resolvers[name]...)
+	}
+	if len(resolvers) > 0 {
+		slices.SortFunc(resolvers, netip.Addr.Compare)
+		c.dns, viaHost = resolvers, nil
+	}
+	if len(viaHost) > 0 && len(c.out) > 0 && !c.open {
 		c.warnings = append(c.warnings, "DNS lookups go through the host's resolver "+strings.Join(viaHost, ", ")+" and can't be filtered")
 	}
 	if len(c.dns) == 0 && usesDNS(c.out) {
@@ -351,6 +376,50 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 		c.warnings = append(c.warnings, "no rule mentions it: no network access")
 	}
 	return c, nil
+}
+
+// setRules gives c what cfg says of it.
+func (c *ctr) setRules(cfg rules.Config) {
+	var on []string
+	trusted := false
+	for n := range c.info.NetworkSettings.Networks {
+		if slices.Contains(cfg.Networks, n) {
+			on = append(on, n)
+			trusted = trusted || cfg.Modes[n] == rules.Trusted
+		}
+	}
+	c.in, c.out = cfg.For(c.name, c.service)
+	c.open = cfg.LeftAlone(c.name, c.service, on)
+	switch {
+	case c.open:
+		c.in, c.out = []rules.Entry{{Zone: rules.ZoneAny}}, []rules.Entry{{Zone: rules.ZoneAny}}
+	case trusted:
+		// Names are how containers find each other, so lookups come with it.
+		c.in = append(c.in, rules.Entry{Zone: rules.ZoneTrusted})
+		c.out = append(c.out, rules.Entry{Zone: rules.ZoneTrusted}, rules.Entry{Zone: rules.ZoneDNS})
+	}
+}
+
+// trustedPeers returns the other containers' addresses on c's trusted networks.
+func (w *world) trustedPeers(c *ctr) []netip.Addr {
+	var out []netip.Addr
+	for n := range c.info.NetworkSettings.Networks {
+		if w.cfg.Modes[n] != rules.Trusted {
+			continue
+		}
+		for _, p := range w.ctrs {
+			ep, on := p.info.NetworkSettings.Networks[n]
+			if !on || p == c {
+				continue
+			}
+			for _, s := range []string{ep.IPAddress, ep.GlobalIPv6Address} {
+				if a, err := netip.ParseAddr(s); err == nil {
+					out = append(out, a)
+				}
+			}
+		}
+	}
+	return out
 }
 
 const (
@@ -533,20 +602,25 @@ func (w *world) ruleset() nft.Ruleset {
 		rs.Peers = append(rs.Peers, c.addrs...)
 	}
 	for _, c := range w.ctrs {
-		rs.Blocked = append(rs.Blocked, c.blocked...)
+		if !c.open {
+			rs.Blocked = append(rs.Blocked, c.others...)
+		}
 		if len(c.ports) == 0 {
 			continue
 		}
-		env := rules.Env{Peers: peers, HostAddrs: w.hostAddrs, Gateways: c.gateways, DNS: c.dns}
+		env := rules.Env{Peers: peers, HostAddrs: w.hostAddrs, Gateways: c.gateways, DNS: c.dns, Trusted: w.trustedPeers(c)}
 		count := func(es []rules.Entry, out bool) []nft.Counted {
 			var cs []nft.Counted
+			if c.open {
+				return nil
+			}
 			for _, e := range lines(nil, es) {
 				cs = append(cs, nft.Counted{Line: lineKey(e), Allow: rules.Resolve([]rules.Entry{e}, env, out)})
 			}
 			return cs
 		}
 		rs.Containers = append(rs.Containers, nft.Container{
-			ID: c.info.ID, Ports: c.ports,
+			ID: c.info.ID, Ports: c.ports, Open: c.open,
 			In: rules.Resolve(c.in, env, false), Out: rules.Resolve(c.out, env, true),
 			CountIn: count(c.in, false), CountOut: count(c.out, true),
 		})

@@ -62,7 +62,7 @@ func cmdRun() error {
 		}
 		logf("error: the rules in %s have errors, so the rules last applied are used", filepath.Dir(rulesPath))
 	}
-	dc := docker.New(dockerSock)
+	dc := docker.New(engineSocks...)
 	r := &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
 		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{},
 		cutAll: cutAll, cleared: map[int]bool{}}
@@ -137,7 +137,7 @@ func cmdRun() error {
 	}()
 
 	if v, err := dc.Version(context.Background()); err == nil {
-		checkDockerVersion(v.Version)
+		checkEngineVersion(v)
 	}
 	logf("dfw run started")
 
@@ -499,12 +499,20 @@ func (r *runner) report(w *world) {
 	r.strays, r.logged = seen, now
 }
 
-// Docker major versions the gate test passed on.
-var gateTested = []string{"26", "29"}
+// Major versions the tests passed on: test/gate.sh with Docker, and
+// test/podman.sh with Podman.
+var (
+	dockerTested = []string{"26", "29"}
+	podmanTested = []string{"6"}
+)
 
-func checkDockerVersion(v string) {
-	major, _, _ := strings.Cut(v, ".")
-	if !slices.Contains(gateTested, major) {
-		logf("warning: Docker %s has not been gate-tested (tested majors: %s)", v, strings.Join(gateTested, ", "))
+func checkEngineVersion(v docker.Version) {
+	name, tested := "Docker", dockerTested
+	if v.Podman() {
+		name, tested = "Podman", podmanTested
+	}
+	major, _, _ := strings.Cut(v.Version, ".")
+	if !slices.Contains(tested, major) {
+		logf("warning: %s %s has not been tested (tested majors: %s)", name, v.Version, strings.Join(tested, ", "))
 	}
 }
