@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/JCBird1012/container-firewall/internal/engine"
@@ -225,6 +226,44 @@ func TestGatherUnreadable(t *testing.T) {
 	}
 	if len(w.ctrs) != 0 || len(w.problems) != 1 {
 		t.Errorf("never read: ctrs %+v problems %v, want it left out (blocked)", w.ctrs, w.problems)
+	}
+}
+
+// TestGatherNoVeth checks that a container whose veth isn't found, as when it
+// restarts meanwhile, is read once more, and only once.
+func TestGatherNoVeth(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	sock := filepath.Join(t.TempDir(), "docker.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists atomic.Int32
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			io.WriteString(w, `{"Version":"29.0.0","Components":[{"Name":"Engine"}]}`)
+		case "/networks":
+			io.WriteString(w, `[{"Id":"aaaaaaaaaaaa1234","Name":"fw","Driver":"bridge"}]`)
+		case "/containers/json":
+			lists.Add(1)
+			io.WriteString(w, `[{"Id":"`+id+`"}]`)
+		default: // inspect
+			fmt.Fprintf(w, `{"Id":"%s","Name":"/web","State":{"Running":true,"Pid":%d},"NetworkSettings":{"Networks":{"fw":{"NetworkID":"aaaaaaaaaaaa1234","MacAddress":"02:00:00:00:00:99","IPAddress":"10.0.0.9"}}}}`, id, os.Getpid())
+		}
+	})}
+	go srv.Serve(l)
+	defer srv.Close()
+	cfg := rules.ParseConfig([]rules.File{{Name: "rules", Text: "network fw\nallow [web] -> internet\n"}})
+	w, err := gather(context.Background(), engine.New(sock), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(w.ctrs) != 1 || !w.ctrs[0].noVeth {
+		t.Fatalf("ctrs %+v, want web without a veth", w.ctrs)
+	}
+	if n := lists.Load(); n != 2 {
+		t.Errorf("read %d times, want 2", n)
 	}
 }
 

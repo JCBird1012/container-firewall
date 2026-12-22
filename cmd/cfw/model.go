@@ -28,6 +28,7 @@ type ctr struct {
 	ports    []nft.Port // its veths on the filtered networks
 	others   []int      // its veths on other networks, dropped unless open
 	open     bool       // not to be filtered: see rules.Config.LeftAlone
+	noVeth   bool       // a veth it should have wasn't found
 	addrs    []netip.Addr
 	gateways []netip.Addr
 	dns      []netip.Addr
@@ -59,6 +60,18 @@ type world struct {
 // can't answer about now keeps its veths and addresses from then, so a slow
 // answer never cuts it off.
 func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[string]*ctr) (*world, error) {
+	w, err := snapshot(ctx, dc, cfg, prev)
+	// A container that restarts keeps its ID, so the links may have been read
+	// between its old veth and its new one. Reading again is much cheaper than
+	// loading rules without it, and then loading them again.
+	if err == nil && slices.ContainsFunc(w.ctrs, func(c *ctr) bool { return c.noVeth }) {
+		return snapshot(ctx, dc, cfg, prev)
+	}
+	return w, err
+}
+
+// snapshot is one reading for gather.
+func snapshot(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[string]*ctr) (*world, error) {
 	nets, err := dc.Networks(ctx)
 	if err != nil {
 		return nil, err
@@ -335,6 +348,7 @@ func (w *world) container(ctx context.Context, dc *engine.Client, id string, dri
 		if p, ok := ports[n]; ok {
 			c.ports = append(c.ports, p)
 		} else if err == nil {
+			c.noVeth = true
 			c.errors = append(c.errors, "no veth found on network "+n+", so it stays blocked there")
 		}
 	}
@@ -352,6 +366,7 @@ func (w *world) container(ctx context.Context, dc *engine.Client, id string, dri
 		case ok:
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, which cfw doesn't filter: all its traffic there is dropped", n))
 		case err == nil:
+			c.noVeth = true
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, but its veth there wasn't found: NOT FILTERED there", n))
 		}
 	}
