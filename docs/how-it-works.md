@@ -1,41 +1,41 @@
-# How dfw works
+# How cfw works
 
-This explains what dfw does inside the host. The rule syntax and day-to-day
+This explains what cfw does inside the host. The rule syntax and day-to-day
 use are in the [README](../README.md).
 
-## What dfw does
+## What cfw does
 
 - Loads a base table that blocks every container before Docker starts
   ([Components](#components), [The base table](#the-base-table)).
 - Reads the rules files and keeps a validated copy as the rules in force
   ([Which rules are in force](#which-rules-are-in-force)).
 - Watches Docker events, bridges, host addresses and its own table
-  ([The `dfw run` loop](#the-dfw-run-loop)).
+  ([The `cfw run` loop](#the-cfw-run-loop)).
 - Finds each container's veths and addresses, and resolves names and zones
   ([Per-container chains](#per-container-chains), [Resolving rules](#resolving-rules)).
 - Leaves networks it doesn't filter open, and remembers them for the next boot
   ([Other networks](#other-networks)).
 - Applies the whole table in one transaction and checks the kernel holds it
-  ([The `dfw run` loop](#the-dfw-run-loop)).
+  ([The `cfw run` loop](#the-cfw-run-loop)).
 - Cuts connections the rules no longer allow, and stale ones on reused IPs
-  ([The `dfw run` loop](#the-dfw-run-loop)).
+  ([The `cfw run` loop](#the-cfw-run-loop)).
 - Restores the table if anything else changes it
-  ([The `dfw run` loop](#the-dfw-run-loop)).
-- Turns on and off with `dfw enable` and `dfw disable`
+  ([The `cfw run` loop](#the-cfw-run-loop)).
+- Turns on and off with `cfw enable` and `cfw disable`
   ([Enabling and disabling](#enabling-and-disabling)).
 
 ## Guarantees
 
 - A container on a filtered network can send or receive nothing outside its
-  rules, from its first packet, at boot and while dfw restarts. The two
+  rules, from its first packet, at boot and while cfw restarts. The two
   exceptions are a root user on the host changing the table (repaired at
-  once) and connections that already existed when dfw was enabled (cut by
-  `dfw enable`).
+  once) and connections that already existed when cfw was enabled (cut by
+  `cfw enable`).
 - No failure opens anything beyond the rules last applied: new containers
   stay blocked, and others keep the rules they had.
 - A rule that can't be parsed or resolved never widens access.
 - Editing the rules files changes nothing until the administrator runs
-  `dfw apply`, or `dfw run` restarts. Either way, connections the new rules
+  `cfw apply`, or `cfw run` restarts. Either way, connections the new rules
   don't allow are cut.
 - IPv4 and IPv6 are both covered.
 - Networks not named by a `network` line are left as Docker made them.
@@ -47,25 +47,25 @@ anyone with Docker API access or root on the host.
 
 ## Components
 
-One static Go binary, `dfw`, with no third-party modules. The kernel enforces
-every rule; dfw only manages one nftables table, `bridge fw`, through the
+One static Go binary, `cfw`, with no third-party modules. The kernel enforces
+every rule; cfw only manages one nftables table, `bridge cfw`, through the
 system's `nft` and `conntrack` tools.
 
-| | `dfw init` | `dfw run` |
+| | `cfw init` | `cfw run` |
 |---|---|---|
 | **Job** | Load the base table if it is missing or damaged | Keep the table in line with the rules and Docker |
-| **Started by** | `ExecStartPre=` in a `docker.service` drop-in, ordered after `nftables.service` | `dfw.service`, after `docker.service`, `Restart=always` |
+| **Started by** | `ExecStartPre=` in a `docker.service` drop-in, ordered after `nftables.service` | `cfw.service`, after `docker.service`, `Restart=always` |
 | **If it fails** | Docker doesn't start | Existing rules stay; new containers stay blocked |
 
-Because `dfw init` runs before every Docker start, at boot or on socket
+Because `cfw init` runs before every Docker start, at boot or on socket
 activation, Docker never runs without the table. It has its own 60-second
 timeout and leaves an intact table untouched, so containers keep their rules
-when Docker restarts. Nothing removes the table except `dfw disable`.
+when Docker restarts. Nothing removes the table except `cfw disable`.
 
-The other commands are `dfw check [FILE]` (read-only review),
-`dfw diff [FILE]` (what `dfw apply` would change), `dfw stats [NAME]`
-(connection counts), `dfw enable`, `dfw apply`, `dfw disable`, `dfw active`
-(used by the package's `prerm`) and `dfw version`.
+The other commands are `cfw check [FILE]` (read-only review),
+`cfw diff [FILE]` (what `cfw apply` would change), `cfw stats [NAME]`
+(connection counts), `cfw enable`, `cfw apply`, `cfw disable`, `cfw active`
+(used by the package's `prerm`) and `cfw version`.
 
 ## The base table
 
@@ -76,10 +76,11 @@ all container traffic. A third, on the output hook, checks the frames the
 host itself sends into a bridge:
 
 ```
-table bridge fw {
-  set open_bridges { type ifname }          # bridges dfw leaves alone
+table bridge cfw {
+  set open_bridges { type ifname }          # bridges cfw leaves alone
   set peers4 { type ipv4_addr; flags interval; }  # filtered containers'
   set peers6 { type ipv6_addr; flags interval; }  # addresses
+  set guarded { type iface_index }          # filtered containers' veths
   map out_by_port { type iface_index : verdict }
   map in_by_port  { type iface_index : verdict }
 
@@ -95,8 +96,8 @@ table bridge fw {
   }
   chain from_host {
     type filter hook output priority -150; policy accept;
-    oifname "veth*" ip saddr @peers4 counter drop
-    oifname "veth*" ip6 saddr @peers6 counter drop
+    oif @guarded ip saddr @peers4 counter drop
+    oif @guarded ip6 saddr @peers6 counter drop
   }
 }
 ```
@@ -104,7 +105,7 @@ table bridge fw {
 A veth with no entry in the maps is dropped unless its bridge is in
 `open_bridges`. That is what blocks a new container from its first packet:
 Docker attaches the veth before the container runs, and nothing passes until
-dfw adds the veth to the maps. A veth not yet on a bridge carries nothing
+cfw adds the veth to the maps. A veth not yet on a bridge carries nothing
 beyond the host.
 
 The maps are keyed by interface index, not name, so a restarted container
@@ -116,7 +117,7 @@ sender's own for every frame a container sends. A frame the host routes into
 a bridge, such as one to a published port, carries whatever source its sender
 chose. Containers on a filtered network reach each other through the bridge,
 never through the host, so `from_host` drops any frame the host sends into a
-veth from a filtered container's address. Otherwise a LAN host could send
+filtered veth from a container's address. Otherwise a LAN host could send
 one-way UDP to a published port as a peer the rules trust.
 
 Because the chains run before Docker's DNAT, outbound rules see the address
@@ -126,30 +127,30 @@ clients of a published port keep their address, and clients through
 
 ## Other networks
 
-dfw can't tell which bridges are filtered until Docker says so, and at boot
+cfw can't tell which bridges are filtered until Docker says so, and at boot
 Docker isn't running yet. So the table blocks veths on every bridge except
-those in `open_bridges`, the bridges dfw knows are not filtered.
+those in `open_bridges`, the bridges cfw knows are not filtered.
 
-While `dfw run` is up, a new bridge named the way Docker names a network's
+While `cfw run` is up, a new bridge named the way Docker names a network's
 bridge by default (`br-` and 12 hex digits) stays blocked until Docker lists
 its network, since Docker creates the bridge first. A bridge with any other
 name may also be a filtered network's (with a custom
 `com.docker.network.bridge.name`), so while any filtered network is missing,
-bridges Docker doesn't list stay blocked, and dfw logs a warning for each.
+bridges Docker doesn't list stay blocked, and cfw logs a warning for each.
 Once every filtered network exists, no unlisted bridge can be one's, so those
-are opened, for as long as they exist. dfw reads the networks after the
+are opened, for as long as they exist. cfw reads the networks after the
 interfaces, so a bridge is never judged by a network listing older than it.
 
-`dfw run` updates the set as bridges and networks come and go, and saves it
-in `/var/lib/dfw/open-bridges` with the `network` lines it was made for. At
-boot, `dfw init` loads the saved bridges only if those lines match the
-current rules; otherwise every bridge stays blocked until `dfw run` starts.
+`cfw run` updates the set as bridges and networks come and go, and saves it
+in `/var/lib/cfw/open-bridges` with the `network` lines it was made for. At
+boot, `cfw init` loads the saved bridges only if those lines match the
+current rules; otherwise every bridge stays blocked until `cfw run` starts.
 
 ## Per-container chains
 
-For each container on a filtered network, `dfw run` creates chains
+For each container on a filtered network, `cfw run` creates chains
 `c<id>_out` and `c<id>_in` with their sets, and points the container's veths
-on filtered networks at them (one veth per network, same chains). dfw finds
+on filtered networks at them (one veth per network, same chains). cfw finds
 each veth by the MAC Docker gave the container on that network, and takes it
 only if it is on that network's bridge, since the container may change its
 MACs.
@@ -171,7 +172,7 @@ MACs.
 3. Drop connections marked as refused (below).
 4. Accept `ct state established,related`; drop anything else that isn't
    `new`.
-5. Count new connections against each line `dfw stats` shows, without a
+5. Count new connections against each line `cfw stats` shows, without a
    verdict, then accept those matching the outbound allow sets.
 6. Count and drop.
 
@@ -187,31 +188,56 @@ protocol, address · protocol · port for port rules, and addresses for
 passes as `related` to it, so a ping is the only ICMP message a rule needs to
 start. Container names are resolved through the Docker API, never DNS.
 
-Each line `dfw stats` shows (one peer and port) has a named counter,
+Each line `cfw stats` shows (one peer and port) has a named counter,
 `c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
 text, and is counted by rules with the line's own addresses inline, placed
 before the accepts so that they see every new connection. A connection that
 matches overlapping lines counts on each. The drop rules count into
-`c<id>_out_drop` and `c<id>_in_drop`. `dfw stats` reads them from the table
+`c<id>_out_drop` and `c<id>_in_drop`. `cfw stats` reads them from the table
 and finds a line's counter by the same hash. Since every change replaces the
 whole table, the counts start again from zero.
 
 **Refused connections:** routed traffic to a published port is confirmed by
 conntrack before the bridge drops it, so a compromised container could
-otherwise answer a refused SYN and have the flow count as established. dfw
+otherwise answer a refused SYN and have the flow count as established. cfw
 sets bit `0x40000000` of the conntrack mark on connections a container's
 inbound chain refuses, and drops marked connections both ways. Each time
 the table changes, it deletes the marked connections, so ones the new rules
 allow can start at once; the rest are refused and marked again.
 
+## Network modes
+
+A container is left alone when every listed network it is on is `partial` and
+no `enforce` line names it. Its chains then only pin its identity: frames with
+another MAC, IP, ARP or neighbour discovery address are dropped, since other
+containers' inbound rules trust the source address, and all else is accepted.
+Its veths on unlisted networks are not blocked, and `from_host` doesn't apply
+to it.
+
+On a `trusted` network, each container may exchange anything with the addresses
+the others have there, and use `dns`. These are ordinary allow entries, so
+everything beyond the network still needs a rule.
+
+## Podman
+
+- cfw uses the first of `/var/run/docker.sock` and `/run/podman/podman.sock`
+  that exists, and asks the engine which one it is.
+- Podman's Docker-compatible API leaves out bridge names, so they come from its
+  own API. If one is missing, cfw keeps the rules it has instead of guessing.
+- `dns` is the gateways of the container's networks that have a resolver.
+- Podman has no daemon to hook into. `cfw enable` installs `cfw-init.service`,
+  which loads the base table before Podman's units, and an OCI hook that runs
+  `cfw init` before each container starts. If the table can't be loaded, the
+  container doesn't start.
+
 ## Resolving rules
 
 - `[name]` is every running container on the filtered networks with that
   container or compose service name, with all its filtered addresses. No
-  match resolves to nothing, which `dfw check` reports. The container name
+  match resolves to nothing, which `cfw check` reports. The container name
   is chosen by whoever creates the container. The compose service name comes
   from the `com.docker.compose.*` labels, which an image can also set (with
-  `LABEL`), so that a hostile image would get another service's rules. dfw
+  `LABEL`), so that a hostile image would get another service's rules. cfw
   therefore counts the service only on a container named the way Compose
   names one: `<project>-<service>-<N>`, or `<project>-<service>-run-<id>`,
   as its labels say. Otherwise it ignores the labels, and warns if a rule
@@ -230,20 +256,20 @@ allow can start at once; the rest are refused and marked again.
   which it can write. Loopback servers are reached by Docker from the host,
   so they can't be filtered and aren't included. On Docker's default
   `bridge` network, which has no embedded resolver, Docker falls back to
-  8.8.8.8 and 8.8.4.4 when no other server is left, and so does dfw.
+  8.8.8.8 and 8.8.4.4 when no other server is left, and so does cfw.
 - A container in another's network namespace (`--network container:NAME`)
   sends through that container's veth, so it gets that container's rules.
-  A rule naming it matches nothing; when one does, dfw lists the running
+  A rule naming it matches nothing; when one does, cfw lists the running
   containers to say whose network it uses.
 
-## The `dfw run` loop
+## The `cfw run` loop
 
 A single goroutine handles events one at a time:
 
 1. It reads `GET /events` from `/var/run/docker.sock` (only `GET` endpoints
    are used) and coalesces bursts into one reconcile.
 2. It reconciles fully at start, on reconnecting to Docker, on `SIGHUP` (sent
-   by `dfw apply` through `systemctl reload`), when a bridge appears or
+   by `cfw apply` through `systemctl reload`), when a bridge appears or
    disappears, when a host address (other than loopback or link-local) is
    added or removed, every 30 seconds, and 2 seconds after a failure.
 3. A reconcile reads the containers on the filtered networks, finds their
@@ -262,9 +288,9 @@ A single goroutine handles events one at a time:
    all the container's connections are, and allowed ones reconnect. A
    container that is gone has all its connections cut. If a cut fails, it is
    retried on every reconcile; until then the connection survives,
-   and `dfw apply` keeps waiting (up to 30 s).
+   and `cfw apply` keeps waiting (up to 30 s).
 7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If
-   the table changes or disappears outside dfw, it restores it within a
+   the table changes or disappears outside cfw, it restores it within a
    second (repairs are at most one per second), and the 30-second reconcile
    checks it too. Connections may have started while the table was gone or
    changed, and would pass as established, so after a repair it cuts every
@@ -281,81 +307,81 @@ Docker is copied into it.
 Veths are found through netlink namespace IDs: `RTM_GETNSID` for the
 container's PID (assigning an ID with `RTM_NEWNSID` if it has none), then
 `RTM_GETLINK` with `IFLA_TARGET_NETNSID` to read the container's interfaces,
-matched to its endpoints by MAC, and their peer indexes on the host. dfw never enters a container's namespace, and checks
+matched to its endpoints by MAC, and their peer indexes on the host. cfw never enters a container's namespace, and checks
 the container's identity again afterwards in case the PID was reused.
 
-`dfw.service` runs with `CapabilityBoundingSet=CAP_NET_ADMIN` only,
+`cfw.service` runs with `CapabilityBoundingSet=CAP_NET_ADMIN` only,
 `RestrictAddressFamilies=AF_UNIX AF_NETLINK`, `NoNewPrivileges=yes`,
-`ProtectSystem=strict` (state in `/var/lib/dfw`), a system-call filter and
+`ProtectSystem=strict` (state in `/var/lib/cfw`), a system-call filter and
 systemd's other sandboxing options.
 
 ## Which rules are in force
 
-- A running `dfw run` never reads the rules files on its own. `dfw apply`
+- A running `cfw run` never reads the rules files on its own. `cfw apply`
   validates them, refuses if any line has an error, saves them as the active
-  rules in `/var/lib/dfw/rules.json`, sends `SIGHUP` to `dfw run`, and waits
-  up to 30 seconds for it to confirm through `/var/lib/dfw/applied`. `dfw run`
+  rules in `/var/lib/cfw/rules.json`, sends `SIGHUP` to `cfw run`, and waits
+  up to 30 seconds for it to confirm through `/var/lib/cfw/applied`. `cfw run`
   confirms only once the table holds the rules and every connection that lost
-  its permission is cut. `dfw apply` refuses if `dfw.service` isn't running.
-- When `dfw run` starts, it makes the files the active rules if they are
+  its permission is cut. `cfw apply` refuses if `cfw.service` isn't running.
+- When `cfw run` starts, it makes the files the active rules if they are
   valid; otherwise it logs the errors and keeps the active ones. A typo saved
   before a reboot changes nothing.
 - Its first apply compares each container's sets with the table it started
   with. A container whose sets lost anything (edited rules, a peer renamed or
-  readdressed while `dfw run` was down) has all its connections cut, and
-  allowed ones reconnect. `dfw run` deletes `/var/lib/dfw/applied` before
+  readdressed while `cfw run` was down) has all its connections cut, and
+  allowed ones reconnect. `cfw run` deletes `/var/lib/cfw/applied` before
   every change to the table and writes it back once the cuts it needs are
-  done. If it is missing or names other rules at start (an earlier `dfw run`
-  or `dfw enable` stopped before its cuts were done), every container's
-  connections are cut, as `dfw enable` does.
+  done. If it is missing or names other rules at start (an earlier `cfw run`
+  or `cfw enable` stopped before its cuts were done), every container's
+  connections are cut, as `cfw enable` does.
 
 ## Enabling and disabling
 
-`dfw enable` refuses if `dfw.service` is already running (that is
-`dfw apply`'s job), if the rules have errors, or if the kernel lacks
+`cfw enable` refuses if `cfw.service` is already running (that is
+`cfw apply`'s job), if the rules have errors, or if the kernel lacks
 `nft_meta_bridge` or `nf_conntrack_bridge`, which it learns from `nft -c`
 (the kernel checks a rule that needs each, then discards it). Otherwise it
 saves them as the active rules, loads the base table and every container's rules in one transaction, then deletes the
 tracked connections of every filtered container, so forbidden ones are cut
 and allowed ones reconnect. It then writes the `docker.service` drop-in and enables and starts
-`dfw.service`.
+`cfw.service`.
 
-`dfw disable` stops and disables `dfw.service`, removes the drop-in, then
+`cfw disable` stops and disables `cfw.service`, removes the drop-in, then
 deletes the table.
 
 Image builds on a filtered network don't work: their ports have no container
-behind them and stay blocked. `dfw run` warns about a port on a filtered
+behind them and stay blocked. `cfw run` warns about a port on a filtered
 bridge once it has had no container behind it for 10 seconds.
 
 ## Failure behaviour
 
 | Event | Result |
 |---|---|
-| `dfw init` fails | Docker doesn't start |
-| `dfw run` is down, or the Docker socket is unavailable | Running containers keep their rules. New containers on filtered networks, and on networks created meanwhile, stay blocked. Peer IP changes aren't picked up. `dfw run` retries |
-| Docker can't answer about one running container | It keeps the veths and addresses last read, under the active rules; logged as an error on every reconcile. One dfw run hasn't read yet stays blocked |
-| A ruleset is rejected | The previous table stays in force: new containers stay blocked, others keep their previous rules, including permissions being removed. Retried; `dfw apply` reports a timeout |
-| Cutting connections fails | A new container stays blocked; a connection that lost its permission survives until a retry succeeds, and `dfw apply` waits for that, reporting a timeout after 30 s |
-| The rules files have errors | `dfw apply` and `dfw enable` refuse; at start, the rules last applied are kept |
+| `cfw init` fails | Docker doesn't start |
+| `cfw run` is down, or the Docker socket is unavailable | Running containers keep their rules. New containers on filtered networks, and on networks created meanwhile, stay blocked. Peer IP changes aren't picked up. `cfw run` retries |
+| Docker can't answer about one running container | It keeps the veths and addresses last read, under the active rules; logged as an error on every reconcile. One cfw run hasn't read yet stays blocked |
+| A ruleset is rejected | The previous table stays in force: new containers stay blocked, others keep their previous rules, including permissions being removed. Retried; `cfw apply` reports a timeout |
+| Cutting connections fails | A new container stays blocked; a connection that lost its permission survives until a retry succeeds, and `cfw apply` waits for that, reporting a timeout after 30 s |
+| The rules files have errors | `cfw apply` and `cfw enable` refuse; at start, the rules last applied are kept |
 | Root deletes or changes the table (`nft flush ruleset`, restarting `nftables.service`) | Restored as soon as the change notification arrives; containers are unfiltered for that moment |
 | A filtered container is also on an unfiltered bridge network | Its veth there maps to `drop`, unfiltered only until Docker reports the container. Logged as an error on every reconcile. On macvlan, ipvlan or overlay it can't be dropped |
 | Privileged container | Filtered at its veth, but can escape to the host |
 
 Docker reports a starting container about a second after its process starts,
-and dfw can only open its allowed traffic then. Dropped TCP connection
+and cfw can only open its allowed traffic then. Dropped TCP connection
 attempts are retried after about a second.
 
 ## Package
 
-`dfw`, for amd64 and arm64. `Depends: nftables, conntrack`,
-`Recommends: docker-ce | docker.io`. It installs `/usr/sbin/dfw`,
-`dfw.service`, `/etc/dfw/rules` (a conffile with commented examples) and
-`/usr/lib/modules-load.d/dfw.conf` (loads `nf_conntrack_bridge`).
+`cfw`, for amd64 and arm64. `Depends: nftables, conntrack`,
+`Recommends: docker-ce | docker.io`. It installs `/usr/sbin/cfw`,
+`cfw.service`, `/etc/cfw/rules` (a conffile with commented examples) and
+`/usr/lib/modules-load.d/cfw.conf` (loads `nf_conntrack_bridge`).
 
 - **Install** activates nothing, even after a reboot.
-- **Upgrade** restarts `dfw.service` only if it is running. The table stays
+- **Upgrade** restarts `cfw.service` only if it is running. The table stays
   in the kernel throughout, so no allowed connection drops.
-- **Remove** is refused while dfw is active, since the drop-in would point at
+- **Remove** is refused while cfw is active, since the drop-in would point at
   a missing binary.
 
 ## Tests
@@ -363,9 +389,9 @@ attempts are retried after about a second.
 - `go test ./...`: rule parsing (malformed input included), zone expansion,
   range arithmetic, and generated rulesets compared with golden files and, as
   root, loaded into the real `nft`.
-- `test/gate.sh`: checks the kernel and Docker behaviour dfw depends on
+- `test/gate.sh`: checks the kernel and Docker behaviour cfw depends on
   (`ct state` in a bridge table, the addresses the chains see, first packets
-  never escaping, DNS through the veth). At start, `dfw run` warns if
+  never escaping, DNS through the veth). At start, `cfw run` warns if
   Docker's major version isn't one this test has passed on.
 - `test/integration.sh` and `test/reboot.sh`: end-to-end behaviour, including
   every guarantee above, across reboots, upgrades and package removal.

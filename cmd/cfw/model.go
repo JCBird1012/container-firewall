@@ -13,15 +13,15 @@ import (
 	"slices"
 	"strings"
 
-	"dfw/internal/docker"
-	"dfw/internal/netlink"
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/netlink"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
-// ctr is a running container on the filtered networks, as dfw sees it.
+// ctr is a running container on the filtered networks, as cfw sees it.
 type ctr struct {
-	info     *docker.Container
+	info     *engine.Container
 	name     string
 	service  string // compose service, if any
 	in, out  []rules.Entry
@@ -43,7 +43,7 @@ type world struct {
 	resolvers map[string][]netip.Addr // network -> where Podman's resolver listens
 	open      []string
 	unlisted  []netlink.Link // bridges in open that Docker doesn't list
-	held      []string       // of those, the ones dfw run keeps blocked
+	held      []string       // of those, the ones cfw run keeps blocked
 	ctrs      []*ctr
 	hostAddrs []netip.Addr
 	links     []netlink.Link
@@ -57,14 +57,14 @@ type world struct {
 // prev holds the containers as last read, by ID: a running container Docker
 // can't answer about now keeps its veths and addresses from then, so a slow
 // answer never cuts it off.
-func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[string]*ctr) (*world, error) {
+func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[string]*ctr) (*world, error) {
 	nets, err := dc.Networks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	w := &world{cfg: cfg}
 	var ids []string
-	if slices.ContainsFunc(nets, func(n docker.Network) bool { return slices.Contains(cfg.Networks, n.Name) }) {
+	if slices.ContainsFunc(nets, func(n engine.Network) bool { return slices.Contains(cfg.Networks, n.Name) }) {
 		if ids, err = dc.Running(ctx, cfg.Networks); err != nil {
 			return nil, err
 		}
@@ -90,12 +90,12 @@ func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[s
 	dns := defaultDNS()
 	for _, id := range ids {
 		c, err := w.container(ctx, dc, id, drivers, dns)
-		var se *docker.StatusError
+		var se *engine.StatusError
 		switch {
 		case err == nil:
 		case errors.As(err, &se) && se.Code == 404: // gone since the list
 		case prev[id] != nil:
-			// Under the current rules, so that what dfw apply revokes goes.
+			// Under the current rules, so that what cfw apply revokes goes.
 			cp := *prev[id]
 			cp.setRules(cfg)
 			c = &cp
@@ -133,7 +133,7 @@ func gather(ctx context.Context, dc *docker.Client, cfg rules.Config, prev map[s
 // a filtered container's network (--network container:NAME, or compose's
 // network_mode: service:NAME). Such a container has no network of its own,
 // so no rule can name it; its traffic gets the other container's rules.
-func (w *world) sharing(all []docker.Summary) map[string]string {
+func (w *world) sharing(all []engine.Summary) map[string]string {
 	names := w.cfg.Names()
 	out := map[string]string{}
 	for _, s := range all {
@@ -163,7 +163,7 @@ func (w *world) sharing(all []docker.Summary) map[string]string {
 // classify records the filtered networks' bridges and sorts the host's
 // bridges: it returns the indexes of the filtered networks' bridges, and puts
 // those to leave alone in w.open. It also returns the drivers by network ID.
-func (w *world) classify(nets []docker.Network) (fwIndex map[int]bool, drivers map[string]string) {
+func (w *world) classify(nets []engine.Network) (fwIndex map[int]bool, drivers map[string]string) {
 	w.bridges, drivers = map[string]string{}, map[string]string{}
 	w.resolvers = map[string][]netip.Addr{}
 	fw, listed := map[string]bool{}, map[string]bool{}
@@ -178,7 +178,7 @@ func (w *world) classify(nets []docker.Network) (fwIndex map[int]bool, drivers m
 		filtered := slices.Contains(w.cfg.Networks, n.Name)
 		if n.Driver != "bridge" {
 			if filtered {
-				w.problems = append(w.problems, fmt.Sprintf("network %s uses the %s driver; dfw can filter only bridge networks", n.Name, n.Driver))
+				w.problems = append(w.problems, fmt.Sprintf("network %s uses the %s driver; cfw can filter only bridge networks", n.Name, n.Driver))
 				w.bridges[n.Name] = ""
 			}
 			continue
@@ -213,14 +213,14 @@ func (w *world) classify(nets []docker.Network) (fwIndex map[int]bool, drivers m
 			// which may be a filtered one: keep it blocked until it is listed.
 		case nft.ValidIfname(l.Name):
 			// Any other unlisted bridge may also be a filtered network's (with
-			// a custom bridge.name) being created: dfw run decides
+			// a custom bridge.name) being created: cfw run decides
 			// (runner.holdUnlisted).
 			w.open = append(w.open, l.Name)
 			if !listed[l.Name] {
 				w.unlisted = append(w.unlisted, l)
 			}
 		default:
-			w.problems = append(w.problems, fmt.Sprintf("bridge %q has a name dfw can't write into rules, so its veths stay blocked", l.Name))
+			w.problems = append(w.problems, fmt.Sprintf("bridge %q has a name cfw can't write into rules, so its veths stay blocked", l.Name))
 		}
 	}
 	slices.Sort(w.open)
@@ -269,7 +269,7 @@ func (w *world) missing() []string {
 	return out
 }
 
-func (w *world) container(ctx context.Context, dc *docker.Client, id string, drivers map[string]string, defaults []string) (*ctr, error) {
+func (w *world) container(ctx context.Context, dc *engine.Client, id string, drivers map[string]string, defaults []string) (*ctr, error) {
 	cfg := w.cfg
 	info, err := dc.Inspect(ctx, id)
 	if err != nil {
@@ -339,9 +339,9 @@ func (w *world) container(ctx context.Context, dc *docker.Client, id string, dri
 		d := drivers[info.NetworkSettings.Networks[n].NetworkID]
 		switch _, ok := ports[n]; {
 		case d != "bridge":
-			c.errors = append(c.errors, fmt.Sprintf("is also on network %s (%s driver), which dfw can't filter: NOT FILTERED there", n, d))
+			c.errors = append(c.errors, fmt.Sprintf("is also on network %s (%s driver), which cfw can't filter: NOT FILTERED there", n, d))
 		case ok:
-			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, which dfw doesn't filter: all its traffic there is dropped", n))
+			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, which cfw doesn't filter: all its traffic there is dropped", n))
 		case err == nil:
 			c.errors = append(c.errors, fmt.Sprintf("is also on network %s, but its veth there wasn't found: NOT FILTERED there", n))
 		}
@@ -456,7 +456,7 @@ func composeService(name string, labels map[string]string) string {
 // findPorts finds the host side of the container's veth on each network,
 // without entering its namespace: the host reads the container's links
 // through the namespace ID it already uses for the veth peers.
-func findPorts(info *docker.Container, networks []string, byIndex map[int]netlink.Link, bridgeOf map[string]int) (map[string]nft.Port, error) {
+func findPorts(info *engine.Container, networks []string, byIndex map[int]netlink.Link, bridgeOf map[string]int) (map[string]nft.Port, error) {
 	nsid, err := netlink.NsidOfPid(info.State.Pid)
 	if err != nil {
 		return nil, err
@@ -472,7 +472,7 @@ func findPorts(info *docker.Container, networks []string, byIndex map[int]netlin
 // Docker gave it there, and that link's veth peer on the host, known as
 // namespace nsid. The host side must be on that network's bridge, since the
 // container can change its MACs.
-func matchPorts(info *docker.Container, networks []string, nsid int, inside []netlink.Link, byIndex map[int]netlink.Link, bridgeOf map[string]int) map[string]nft.Port {
+func matchPorts(info *engine.Container, networks []string, nsid int, inside []netlink.Link, byIndex map[int]netlink.Link, bridgeOf map[string]int) map[string]nft.Port {
 	ports := map[string]nft.Port{}
 	for _, name := range networks {
 		ep := info.NetworkSettings.Networks[name]
@@ -522,7 +522,7 @@ func defaultDNS() []string {
 // own veth, and those Docker reaches from the host instead. It reads only
 // what the host's administrator controls, never the container's resolv.conf,
 // which the container can write: its --dns option, else defaults (defaultDNS).
-func upstreamDNS(info *docker.Container, defaults []string) (direct []netip.Addr, viaHost []string) {
+func upstreamDNS(info *engine.Container, defaults []string) (direct []netip.Addr, viaHost []string) {
 	servers := info.HostConfig.DNS
 	if len(servers) == 0 {
 		servers = defaults

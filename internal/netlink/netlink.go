@@ -1,4 +1,4 @@
-// Package netlink has the few rtnetlink and nfnetlink calls dfw needs,
+// Package netlink has the few rtnetlink and nfnetlink calls cfw needs,
 // written against the syscall package.
 package netlink
 

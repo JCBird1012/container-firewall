@@ -10,24 +10,24 @@ import (
 	"slices"
 	"strings"
 
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 var (
-	// What the administrator edits. It is applied when dfw run starts, if
-	// valid, and on a live system only by dfw apply.
-	rulesPath = "/etc/dfw/rules"
-	rulesDir  = "/etc/dfw/rules.d"
+	// What the administrator edits. It is applied when cfw run starts, if
+	// valid, and on a live system only by cfw apply.
+	rulesPath = "/etc/cfw/rules"
+	rulesDir  = "/etc/cfw/rules.d"
 	// activeFile is the copy of the rules last validated and applied: the
-	// rules dfw run uses.
-	activeFile = "/var/lib/dfw/rules.json"
-	// appliedFile holds the hash of the active rules once dfw run has put
-	// them in the table, so that dfw apply can wait for it.
-	appliedFile = "/var/lib/dfw/applied"
-	// stateFile remembers which bridges to leave open, for dfw init at boot,
+	// rules cfw run uses.
+	activeFile = "/var/lib/cfw/rules.json"
+	// appliedFile holds the hash of the active rules once cfw run has put
+	// them in the table, so that cfw apply can wait for it.
+	appliedFile = "/var/lib/cfw/applied"
+	// stateFile remembers which bridges to leave open, for cfw init at boot,
 	// before Docker can be asked.
-	stateFile = "/var/lib/dfw/open-bridges"
+	stateFile = "/var/lib/cfw/open-bridges"
 )
 
 // readRules reads the rules being edited: the file only if one is given,
@@ -135,9 +135,9 @@ func saveOpen(networks []string, open []string) error {
 func recordHeader(networks []string) string { return "networks " + strings.Join(networks, " ") }
 
 // bootRuleset is the base table to load when Docker can't be asked: no
-// container has rules, and only the bridges recorded for the networks dfw
+// container has rules, and only the bridges recorded for the networks cfw
 // will filter are open: those of the rules being edited if they are valid
-// (dfw run applies them when it starts), else of the active rules. If none
+// (cfw run applies them when it starts), else of the active rules. If none
 // can be read, or the record is for other networks, every bridge is blocked.
 func bootRuleset() nft.Ruleset {
 	var cfg rules.Config

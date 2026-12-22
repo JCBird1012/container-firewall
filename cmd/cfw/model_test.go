@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
-	"dfw/internal/docker"
-	"dfw/internal/netlink"
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/netlink"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 func TestClassify(t *testing.T) {
@@ -30,7 +30,7 @@ func TestClassify(t *testing.T) {
 		bridge(5, "virbr0"),          // not Docker's
 		{Index: 6, Name: "veth1", Kind: "veth", Master: 2},
 	}}
-	nets := []docker.Network{
+	nets := []engine.Network{
 		{ID: "d0", Name: "bridge", Driver: "bridge", Options: map[string]string{"com.docker.network.bridge.name": "docker0"}},
 		{ID: "aaaaaaaaaaaa1234", Name: "fw", Driver: "bridge"},
 		{ID: "bbbbbbbbbbbb1234", Name: "free", Driver: "bridge"},
@@ -59,7 +59,7 @@ func TestClassifyPodman(t *testing.T) {
 		{Index: 1, Name: "podman1", Kind: "bridge"}, // fw
 		{Index: 2, Name: "podman2", Kind: "bridge"}, // free
 	}}
-	fw, _ := w.classify([]docker.Network{
+	fw, _ := w.classify([]engine.Network{
 		{ID: "aaaaaaaaaaaa1234", Name: "fw", Driver: "bridge", Bridge: "podman1"},
 		{ID: "bbbbbbbbbbbb1234", Name: "free", Driver: "bridge", Bridge: "podman2"},
 	})
@@ -75,8 +75,8 @@ func TestMatchPorts(t *testing.T) {
 	mac1, _ := net.ParseMAC("02:42:0a:00:00:02")
 	mac2, _ := net.ParseMAC("02:42:0a:01:00:02")
 	const nsid = 5
-	var info docker.Container
-	info.NetworkSettings.Networks = map[string]docker.Endpoint{
+	var info engine.Container
+	info.NetworkSettings.Networks = map[string]engine.Endpoint{
 		"fw": {NetworkID: "n1", MacAddress: mac1.String(), IPAddress: "10.0.0.2",
 			GlobalIPv6Address: "fd00::2", GlobalIPv6PrefixLen: 64},
 		"other": {NetworkID: "n2", MacAddress: mac2.String(), IPAddress: "10.1.0.2"},
@@ -204,10 +204,10 @@ func TestGatherUnreadable(t *testing.T) {
 	})}
 	go srv.Serve(l)
 	defer srv.Close()
-	dc := docker.New(sock)
+	dc := engine.New(sock)
 	cfg := rules.ParseConfig([]rules.File{{Name: "rules", Text: "network fw\nallow [web] -> internet\n"}})
 
-	old := &ctr{info: &docker.Container{ID: id}, name: "web", ports: []nft.Port{{Ifindex: 11}}}
+	old := &ctr{info: &engine.Container{ID: id}, name: "web", ports: []nft.Port{{Ifindex: 11}}}
 	w, err := gather(context.Background(), dc, cfg, map[string]*ctr{id: old})
 	if err != nil {
 		t.Fatal(err)
@@ -273,18 +273,18 @@ func TestUpstreamDNS(t *testing.T) {
 		}
 	}
 	write(resolvedConf, "nameserver 192.168.1.1\nnameserver fe80::1%eth0\n")
-	ctr := func(dns []string, networks ...string) *docker.Container {
-		c := &docker.Container{}
+	ctr := func(dns []string, networks ...string) *engine.Container {
+		c := &engine.Container{}
 		c.HostConfig.DNS = dns
-		c.NetworkSettings.Networks = map[string]docker.Endpoint{}
+		c.NetworkSettings.Networks = map[string]engine.Endpoint{}
 		for _, n := range networks {
-			c.NetworkSettings.Networks[n] = docker.Endpoint{}
+			c.NetworkSettings.Networks[n] = engine.Endpoint{}
 		}
 		return c
 	}
 	for _, tc := range []struct {
 		name, resolv string
-		ctr          *docker.Container
+		ctr          *engine.Container
 		daemon       string // daemon.json
 		direct, via  string
 	}{
@@ -333,7 +333,7 @@ func TestHoldUnlisted(t *testing.T) {
 	}
 }
 
-// TestLostSince checks which containers dfw run cuts after a restart: those
+// TestLostSince checks which containers cfw run cuts after a restart: those
 // whose sets lost anything, not those that kept or gained.
 func TestLostSince(t *testing.T) {
 	mac, _ := net.ParseMAC("02:42:0a:c9:fa:02")
@@ -389,13 +389,13 @@ func TestPeerPort(t *testing.T) {
 func TestSharing(t *testing.T) {
 	const vpnID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	cfg := rules.ParseConfig([]rules.File{{Name: "rules", Text: "network fw\nallow [vpn] -> internet\nallow [app], [sc], [tool], [lone], [nobody] -> internet\n"}})
-	w := &world{cfg: cfg, ctrs: []*ctr{{info: &docker.Container{ID: vpnID}, name: "vpn"}}}
-	sum := func(name, mode string, labels map[string]string) docker.Summary {
-		s := docker.Summary{Names: []string{"/" + name}, Labels: labels}
+	w := &world{cfg: cfg, ctrs: []*ctr{{info: &engine.Container{ID: vpnID}, name: "vpn"}}}
+	sum := func(name, mode string, labels map[string]string) engine.Summary {
+		s := engine.Summary{Names: []string{"/" + name}, Labels: labels}
 		s.HostConfig.NetworkMode = mode
 		return s
 	}
-	all := []docker.Summary{
+	all := []engine.Summary{
 		sum("app", "container:vpn", nil),
 		sum("p-sc-1", "container:"+vpnID, map[string]string{serviceLabel: "sc", projectLabel: "p"}),
 		sum("tool", "container:"+vpnID[:12], nil),
@@ -427,10 +427,10 @@ func TestModes(t *testing.T) {
 		t.Fatal(cfg.Errors)
 	}
 	mk := func(i int, name string, nets map[string]string) *ctr {
-		c := &ctr{name: name, info: &docker.Container{ID: strings.Repeat(fmt.Sprint(i), 64)}, ports: []nft.Port{{Ifindex: i}}, others: []int{i + 10}}
-		c.info.NetworkSettings.Networks = map[string]docker.Endpoint{}
+		c := &ctr{name: name, info: &engine.Container{ID: strings.Repeat(fmt.Sprint(i), 64)}, ports: []nft.Port{{Ifindex: i}}, others: []int{i + 10}}
+		c.info.NetworkSettings.Networks = map[string]engine.Endpoint{}
 		for n, a := range nets {
-			c.info.NetworkSettings.Networks[n] = docker.Endpoint{IPAddress: a}
+			c.info.NetworkSettings.Networks[n] = engine.Endpoint{IPAddress: a}
 			c.addrs = append(c.addrs, netip.MustParseAddr(a))
 		}
 		c.setRules(cfg)

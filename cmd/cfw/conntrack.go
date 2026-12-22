@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 // conntrackPath is never looked up in $PATH.

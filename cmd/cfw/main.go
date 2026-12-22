@@ -1,5 +1,5 @@
-// Command dfw filters the traffic of the containers on chosen Docker networks,
-// with allow rules from /etc/dfw/rules. See README.md.
+// Command cfw filters the traffic of the containers on chosen Podman or Docker networks,
+// with allow rules from /etc/cfw/rules. See README.md.
 package main
 
 import (
@@ -17,26 +17,26 @@ import (
 	"strings"
 	"time"
 
-	"dfw/internal/docker"
-	"dfw/internal/netlink"
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/netlink"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 var (
 	version     = "dev"
 	engineSocks = []string{"/var/run/docker.sock", "/run/podman/podman.sock"}
-	dropIn      = "/etc/systemd/system/docker.service.d/dfw.conf"
+	dropIn      = "/etc/systemd/system/docker.service.d/cfw.conf"
 	// Podman has no daemon to hook into: a unit loads the base table at boot,
 	// and a hook does before any container starts, however it is started.
-	initUnit  = "/etc/systemd/system/dfw-init.service"
-	hookFile  = "/etc/containers/oci/hooks.d/dfw.json"
+	initUnit  = "/etc/systemd/system/cfw-init.service"
+	hookFile  = "/etc/containers/oci/hooks.d/cfw.json"
 	systemctl = "/usr/bin/systemctl"
 )
 
-const initUnitText = `# Written by "dfw enable"; removed by "dfw disable".
+const initUnitText = `# Written by "cfw enable"; removed by "cfw disable".
 [Unit]
-Description=dfw: block containers until their rules are loaded
+Description=cfw: block containers until their rules are loaded
 DefaultDependencies=no
 After=local-fs.target systemd-modules-load.service nftables.service
 Before=podman.socket podman.service podman-restart.service shutdown.target
@@ -45,7 +45,7 @@ Conflicts=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/dfw init
+ExecStart=/usr/sbin/cfw init
 
 [Install]
 WantedBy=multi-user.target
@@ -54,23 +54,23 @@ RequiredBy=podman.socket podman.service podman-restart.service
 
 const hookText = `{
   "version": "1.0.0",
-  "hook": { "path": "/usr/sbin/dfw", "args": ["dfw", "init"], "timeout": 60 },
+  "hook": { "path": "/usr/sbin/cfw", "args": ["cfw", "init"], "timeout": 60 },
   "when": { "always": true },
   "stages": ["createRuntime"]
 }
 `
 
-const dropInText = `# Written by "dfw enable"; removed by "dfw disable".
-# Loads dfw's base table before Docker starts, so no container is ever
+const dropInText = `# Written by "cfw enable"; removed by "cfw disable".
+# Loads cfw's base table before Docker starts, so no container is ever
 # unfiltered. If it fails, Docker does not start.
 [Unit]
 After=nftables.service
 
 [Service]
-ExecStartPre=/usr/sbin/dfw init
+ExecStartPre=/usr/sbin/cfw init
 `
 
-const usage = `usage: dfw <command>
+const usage = `usage: cfw <command>
 
   check [FILE]   check the rules in a specified file or all
   diff [FILE]    show what apply would change
@@ -80,7 +80,7 @@ const usage = `usage: dfw <command>
   disable        stop filtering
   version        print the version
 
-See dfw(8).
+See cfw(8).
 `
 
 func logf(format string, a ...any) { log.Printf(format, a...) }
@@ -141,7 +141,7 @@ func main() {
 func cmdInit() error {
 	// docker.service may have no start timeout, so enforce our own.
 	t := time.AfterFunc(60*time.Second, func() {
-		logf("error: dfw init timed out")
+		logf("error: cfw init timed out")
 		os.Exit(1)
 	})
 	defer t.Stop()
@@ -157,12 +157,12 @@ func cmdInit() error {
 		return err
 	}
 	if err == nil {
-		logf("warning: the base table is damaged; replacing it, which blocks every container until dfw run fills it in")
+		logf("warning: the base table is damaged; replacing it, which blocks every container until cfw run fills it in")
 	}
 	if err := nft.Apply(nft.Render(bootRuleset())); err != nil {
 		return err
 	}
-	// Only the base: dfw run may already have filled the table in again.
+	// Only the base: cfw run may already have filled the table in again.
 	if st, err = nft.List(ifnames(links)); err != nil {
 		return err
 	}
@@ -216,13 +216,13 @@ func initLive() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, docker.New(engineSocks...), cfg, nil)
+	w, err := gather(ctx, engine.New(engineSocks...), cfg, nil)
 	if err != nil {
-		return fmt.Errorf("can't read Docker, nothing was changed: %w", err)
+		return fmt.Errorf("can't read the container engine, nothing was changed: %w", err)
 	}
 	w.holdUnlisted(nil)
 	rs := w.ruleset()
-	// Until every connection is cut below, dfw run must not count the rules
+	// Until every connection is cut below, cfw run must not count the rules
 	// as confirmed.
 	if err := os.Remove(appliedFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -248,7 +248,7 @@ func initLive() error {
 	if failed > 0 {
 		return fmt.Errorf("rules are loaded, but connections of %d addresses could not be cut, so forbidden ones may survive; run it again", failed)
 	}
-	// Every connection was cut under these rules, so dfw run needn't again.
+	// Every connection was cut under these rules, so cfw run needn't again.
 	if err := writeAtomic(appliedFile, []byte(hash+"\n")); err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	cfg := rules.ParseConfig(files)
 	if note && file == "" && serviceActive() && !sameAsActive(files) {
-		fmt.Println("note: the rules differ from those applied; dfw diff shows how, and dfw apply applies them")
+		fmt.Println("note: the rules differ from those applied; cfw diff shows how, and cfw apply applies them")
 	}
 	for _, e := range cfg.Errors {
 		fmt.Printf("ERROR %s\n", e)
@@ -283,7 +283,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := docker.New(engineSocks...)
+	dc := engine.New(engineSocks...)
 	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return 0, nil, err
@@ -291,11 +291,11 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	if v, err := dc.Version(ctx); err == nil {
 		checkEngineVersion(v)
 	}
-	// As dfw enable would judge them; a running dfw keeps open those it
+	// As cfw enable would judge them; a running cfw keeps open those it
 	// already opened.
 	w.holdUnlisted(nil)
 	for _, b := range w.held {
-		fmt.Printf("warning: bridge %s, which Docker doesn't list, is blocked until every filtered network exists, since it may be one's\n", b)
+		fmt.Printf("warning: bridge %s, which the engine doesn't list, is blocked until every filtered network exists, since it may be one's\n", b)
 	}
 
 	fmt.Print(w.show(nil))
@@ -324,7 +324,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 func cmdStats(name string) error {
 	st, err := nft.List(nil)
 	if errors.Is(err, nft.ErrNoTable) {
-		return errors.New("dfw is not enabled, so nothing is counted")
+		return errors.New("cfw is not enabled, so nothing is counted")
 	}
 	if err != nil {
 		return err
@@ -335,7 +335,7 @@ func cmdStats(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, docker.New(engineSocks...), cfg, nil)
+	w, err := gather(ctx, engine.New(engineSocks...), cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -357,9 +357,9 @@ func (w *world) only(name string) bool {
 }
 
 // show lists the containers on each filtered network, by name, each under
-// the first network it is on, with their rules. Without counts, as dfw
+// the first network it is on, with their rules. Without counts, as cfw
 // check: one row per peer with its ports, and the container's veths, errors
-// and warnings. With counts, as dfw stats: one row per peer and port with
+// and warnings. With counts, as cfw stats: one row per peer and port with
 // the connections it let start, then the attempts none allowed, or "-" for
 // a line not in the table (its container not opened yet).
 func (w *world) show(counts map[string]uint64) string {
@@ -488,7 +488,7 @@ func peerPort(e rules.Entry) (peer, port string) {
 	return e.String(), port
 }
 
-// kernelProblem names the modules dfw needs that the kernel lacks, if any.
+// kernelProblem names the modules cfw needs that the kernel lacks, if any.
 func kernelProblem() (string, error) {
 	miss, err := nft.Missing()
 	if err != nil || len(miss) == 0 {
@@ -498,7 +498,7 @@ func kernelProblem() (string, error) {
 	for _, m := range miss {
 		s = append(s, m.Name+" ("+m.Config+")")
 	}
-	return "the kernel lacks " + strings.Join(s, " and ") + ", which dfw needs; Raspberry Pi OS kernels are built without them", nil
+	return "the kernel lacks " + strings.Join(s, " and ") + ", which cfw needs; Raspberry Pi OS kernels are built without them", nil
 }
 
 // checkRules prints what check prints and returns the rules being edited if they
@@ -516,7 +516,7 @@ func checkRules() ([]rules.File, error) {
 
 func cmdEnable() error {
 	if serviceActive() {
-		return errors.New("dfw is already enabled; use dfw apply to apply edited rules")
+		return errors.New("cfw is already enabled; use cfw apply to apply edited rules")
 	}
 	p, err := kernelProblem()
 	if err != nil {
@@ -532,7 +532,7 @@ func cmdEnable() error {
 	if _, err := saveActive(files); err != nil {
 		return err
 	}
-	v, err := docker.New(engineSocks...).Version(context.Background())
+	v, err := engine.New(engineSocks...).Version(context.Background())
 	if err != nil {
 		return err
 	}
@@ -540,10 +540,10 @@ func cmdEnable() error {
 		return err
 	}
 	write := map[string]string{dropIn: dropInText}
-	cmds := [][]string{{"daemon-reload"}, {"enable", "--now", "dfw.service"}}
+	cmds := [][]string{{"daemon-reload"}, {"enable", "--now", "cfw.service"}}
 	if v.Podman() {
 		write = map[string]string{initUnit: initUnitText, hookFile: hookText}
-		cmds = slices.Insert(cmds, 1, []string{"enable", "--now", "dfw-init.service"})
+		cmds = slices.Insert(cmds, 1, []string{"enable", "--now", "cfw-init.service"})
 	}
 	for path, text := range write {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -558,15 +558,15 @@ func cmdEnable() error {
 			return err
 		}
 	}
-	logf("dfw is enabled")
+	logf("cfw is enabled")
 	return nil
 }
 
-// cmdApply makes the running dfw apply the edited rules, and waits until it
+// cmdApply makes the running cfw apply the edited rules, and waits until it
 // has.
 func cmdApply() error {
 	if !serviceActive() {
-		return errors.New("dfw.service is not running; use dfw enable")
+		return errors.New("cfw.service is not running; use cfw enable")
 	}
 	files, err := checkRules()
 	if err != nil {
@@ -575,7 +575,7 @@ func cmdApply() error {
 	if sameAsActive(files) {
 		logf("the rules are already the active ones; reapplying")
 	}
-	// dfw run writes it again once these rules are in force; an old copy
+	// cfw run writes it again once these rules are in force; an old copy
 	// must not count as that.
 	if err := os.Remove(appliedFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -584,7 +584,7 @@ func cmdApply() error {
 	if err != nil {
 		return err
 	}
-	if err := systemd("reload", "dfw.service"); err != nil {
+	if err := systemd("reload", "cfw.service"); err != nil {
 		return err
 	}
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
@@ -593,20 +593,20 @@ func cmdApply() error {
 			return nil
 		}
 	}
-	return errors.New("dfw run has not confirmed the new rules within 30 s; see journalctl -u dfw")
+	return errors.New("cfw run has not confirmed the new rules within 30 s; see journalctl -u cfw")
 }
 
 func serviceActive() bool {
-	return exec.Command(systemctl, "is-active", "-q", "dfw.service").Run() == nil
+	return exec.Command(systemctl, "is-active", "-q", "cfw.service").Run() == nil
 }
 
 func cmdDisable() error {
-	if err := systemd("disable", "--now", "dfw.service"); err != nil {
+	if err := systemd("disable", "--now", "cfw.service"); err != nil {
 		return err
 	}
 	if _, err := os.Stat(initUnit); err == nil {
 		// Not --now: Podman's units require it, so they would stop too.
-		if err := systemd("disable", "dfw-init.service"); err != nil {
+		if err := systemd("disable", "cfw-init.service"); err != nil {
 			return err
 		}
 	}
@@ -621,7 +621,7 @@ func cmdDisable() error {
 	if err := nft.Delete(); err != nil && !errors.Is(err, nft.ErrNoTable) {
 		return err
 	}
-	logf("dfw is disabled; containers are no longer filtered")
+	logf("cfw is disabled; containers are no longer filtered")
 	return nil
 }
 

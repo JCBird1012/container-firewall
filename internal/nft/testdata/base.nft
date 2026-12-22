@@ -1,6 +1,6 @@
-add table bridge fw
-delete table bridge fw
-table bridge fw {
+add table bridge cfw
+delete table bridge cfw
+table bridge cfw {
 	set open_bridges {
 		type ifname
 	}

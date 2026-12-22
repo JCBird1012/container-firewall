@@ -1,18 +1,18 @@
-.TH DFW 8 "November 2026" "dfw 0.1.4" "System Administration"
+.TH CFW 8 "November 2026" "cfw 0.1.4" "System Administration"
 .SH NAME
-dfw \- firewall for the containers on chosen Docker networks
+cfw \- firewall for the containers on chosen Docker networks
 .SH SYNOPSIS
-.B dfw
+.B cfw
 .RB { check " [" \fIFILE\fP "] | " diff " [" \fIFILE\fP "] | " stats " [" \fINAME\fP "] | " apply | enable | disable | version }
 .SH DESCRIPTION
-.B dfw
+.B cfw
 filters the traffic of the containers on the Docker bridge networks named in
 the rules, in an nftables table
-.RB ( "bridge fw" )
+.RB ( "bridge cfw" )
 on the ports of their bridges. The rules file names the networks and
 lists the allowed connections; a container on them that no rule
 mentions has no network access. Other networks are left alone. See
-/usr/share/doc/dfw/README.md for the syntax.
+/usr/share/doc/cfw/README.md for the syntax.
 .SH COMMANDS
 .TP
 .BR check " [" \fIFILE\fP ]
@@ -29,7 +29,7 @@ would change: for each running container on the filtered networks, the
 connections the edited rules (or
 .I FILE
 alone) add to or remove from the rules last applied. Changes nothing. Exits
-1 if the rules have errors or dfw is not enabled.
+1 if the rules have errors or cfw is not enabled.
 .TP
 .BR stats " [" \fINAME\fP ]
 For each running container on the filtered networks (or only those that
@@ -38,18 +38,18 @@ matches in the rules), show each peer and
 port the rules in force allow, with the connections it let start, and a
 .B dropped
 line with the attempts none allows, where a retry may count again. A line
-whose container dfw hasn't opened yet shows
+whose container cfw hasn't opened yet shows
 .BR - .
 The counts start from zero each time the table is replaced: when rules are
 applied, or a container on the filtered networks starts or stops. Changes
-nothing. Exits 1 if dfw is not enabled, or no container matches
+nothing. Exits 1 if cfw is not enabled, or no container matches
 .IR NAME .
 .TP
 .B apply
-Apply the edited rules to the running dfw and wait, up to 30 seconds, until
+Apply the edited rules to the running cfw and wait, up to 30 seconds, until
 it confirms that they are in the table and that connections which lost their
 permission are cut. Refuses if the rules have errors, changing nothing, or if
-dfw is not running: use
+cfw is not running: use
 .BR enable .
 On a running system, editing the rules has no effect until
 .BR apply .
@@ -57,13 +57,13 @@ On a running system, editing the rules has no effect until
 .B enable
 Cut over: load the base table and every container's rules in one transaction,
 cut the containers' tracked connections, write the docker.service drop-in and
-start dfw.service. Refuses if the rules have errors, if the kernel lacks a
-module dfw needs (nft_meta_bridge, nf_conntrack_bridge), or if dfw is
+start cfw.service. Refuses if the rules have errors, if the kernel lacks a
+module cfw needs (nft_meta_bridge, nf_conntrack_bridge), or if cfw is
 already running: use
 .BR apply .
 .TP
 .B disable
-Stop dfw.service, remove the drop-in and delete the table. This is the only
+Stop cfw.service, remove the drop-in and delete the table. This is the only
 command that opens containers.
 .SH INTERNAL COMMANDS
 Run by systemd and the package, not by hand.
@@ -74,29 +74,29 @@ before Docker starts.
 .TP
 .B run
 Keep the table in line with the rules and Docker, and repair the table if
-anything else changes it; run by dfw.service. At start it applies the rules
-in /etc/dfw if they are valid, else the rules last applied; after that it
+anything else changes it; run by cfw.service. At start it applies the rules
+in /etc/cfw if they are valid, else the rules last applied; after that it
 reloads them only through
 .BR apply .
 .TP
 .B active
-Exit 0 if dfw is enabled or its table is loaded.
+Exit 0 if cfw is enabled or its table is loaded.
 .SH FILES
 .TP
-/etc/dfw/rules, /etc/dfw/rules.d/*.rules
+/etc/cfw/rules, /etc/cfw/rules.d/*.rules
 The rules. Read in that order, as one file.
 .B #
 starts a comment that runs to the end of the line.
 .TP
-/var/lib/dfw/rules.json
+/var/lib/cfw/rules.json
 The rules last applied.
 .TP
-/var/lib/dfw/open-bridges
+/var/lib/cfw/open-bridges
 The bridges to leave open at boot, before Docker can be asked.
 .TP
-/etc/systemd/system/docker.service.d/dfw.conf
+/etc/systemd/system/docker.service.d/cfw.conf
 Drop-in written by
-.BR "dfw enable" .
+.BR "cfw enable" .
 .SH SEE ALSO
 .BR nft (8),
 .BR conntrack (8)

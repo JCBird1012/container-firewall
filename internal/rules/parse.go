@@ -1,4 +1,4 @@
-// Package rules parses dfw's rules files and resolves them into address sets.
+// Package rules parses cfw's rules files and resolves them into address sets.
 package rules
 
 import (

@@ -1,6 +1,6 @@
-// Package docker is a minimal read-only client for the Docker Engine API,
+// Package engine is a minimal read-only client for the Docker Engine API,
 // which Podman also serves. It uses only GET endpoints.
-package docker
+package engine
 
 import (
 	"bufio"
@@ -78,7 +78,7 @@ type Endpoint struct {
 	IPv6Gateway         string
 }
 
-// Container is the part of a container's inspect output that dfw reads.
+// Container is the part of a container's inspect output that cfw reads.
 type Container struct {
 	ID    string `json:"Id"`
 	Name  string
@@ -109,7 +109,7 @@ type Summary struct {
 	}
 }
 
-// Network is the part of a network's inspect output that dfw reads.
+// Network is the part of a network's inspect output that cfw reads.
 type Network struct {
 	ID      string `json:"Id"`
 	Name    string

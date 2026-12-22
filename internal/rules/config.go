@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// Config is the parsed rules: which networks dfw filters, and what may pass.
+// Config is the parsed rules: which networks cfw filters, and what may pass.
 type Config struct {
 	Networks []string          // sorted, no duplicates
 	Modes    map[string]string // by network, for those with a mode
@@ -56,7 +56,7 @@ func ParseConfig(files []File) Config {
 	slices.Sort(c.Networks)
 	c.Networks = slices.Compact(c.Networks)
 	if len(c.Networks) == 0 {
-		c.Errors = append(c.Errors, "no \"network NAME\" line: dfw doesn't know which network to filter")
+		c.Errors = append(c.Errors, "no \"network NAME\" line: cfw doesn't know which network to filter")
 	}
 	if len(c.Enforce) > 0 && !slices.ContainsFunc(c.Networks, func(n string) bool { return c.Modes[n] == Partial }) {
 		c.Errors = append(c.Errors, c.Enforce[0].Pos+": enforce needs a \"network NAME partial\" line: on other networks every container is filtered")

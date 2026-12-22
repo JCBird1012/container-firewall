@@ -13,23 +13,26 @@ export CGO_ENABLED := 0
 
 override_dh_auto_build:
 	GOOS=linux GOARCH=$(DEB_HOST_ARCH) go build -trimpath \
-		-ldflags "-s -w -X main.version=$(DEB_VERSION)" -o build/dfw ./cmd/dfw
+		-ldflags "-s -w -X main.version=$(DEB_VERSION)" -o build/cfw ./cmd/cfw
 
 override_dh_auto_test:
 ifeq ($(DEB_BUILD_ARCH),$(DEB_HOST_ARCH))
 	go test ./...
 endif
 
+# debian/install lists the files; the Makefile is for other systems.
+override_dh_auto_install:
+
 override_dh_installsystemd:
 	# Installing must change no traffic: never enable or start on install,
-	# and on upgrade only restart a running dfw.service (see postinst).
+	# and on upgrade only restart a running cfw.service (see postinst).
 	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
 
 # The Go linker already strips the binary (-s -w).
 override_dh_strip override_dh_dwz:
 
 execute_after_dh_install:
-	install -D -m 0644 debian/rules.conf debian/dfw/etc/dfw/rules
+	install -D -m 0644 debian/rules.conf debian/cfw/etc/cfw/rules
 
 override_dh_auto_clean:
 	rm -rf build debian/.gocache debian/.gopath

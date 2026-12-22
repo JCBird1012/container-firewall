@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"dfw/internal/docker"
-	"dfw/internal/netlink"
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/netlink"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 const (
@@ -27,12 +27,12 @@ const (
 )
 
 type runner struct {
-	dc      *docker.Client
+	dc      *engine.Client
 	cfg     *rules.Config            // rules in use; nil until the active rules were read
 	cfgHash string                   // hash of the active rules in cfg
 	applied map[string]nft.Container // by container ID
 	cutAll  bool                     // cut every container's connections after the next apply
-	prev    *nft.State               // the table dfw run started with, until the first apply
+	prev    *nft.State               // the table cfw run started with, until the first apply
 	cleared map[int]bool             // unlisted bridges known not to be a filtered network's
 	unmark  bool                     // refused connections still need deleting
 	rs      nft.Ruleset              // as last applied
@@ -48,26 +48,26 @@ type runner struct {
 }
 
 func cmdRun() error {
-	// If the active rules were never confirmed (an earlier dfw run or dfw
+	// If the active rules were never confirmed (an earlier cfw run or cfw
 	// enable stopped before its cuts were done), the table may allow
 	// connections they don't: cut them all once the rules are in, and allowed
 	// ones reconnect.
 	_, hash, err := loadActive()
 	cutAll := err != nil || readApplied() != hash
 	// At start, the rules being edited are applied if they are valid. After
-	// that, only dfw apply changes them.
+	// that, only cfw apply changes them.
 	if errs := refreshActive(); len(errs) > 0 {
 		for _, e := range errs {
 			logf("error: rules: %s", e)
 		}
 		logf("error: the rules in %s have errors, so the rules last applied are used", filepath.Dir(rulesPath))
 	}
-	dc := docker.New(engineSocks...)
+	dc := engine.New(engineSocks...)
 	r := &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
 		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{},
 		cutAll: cutAll, cleared: map[int]bool{}}
 
-	// Veths already in the table were filtered by an earlier dfw run, so their
+	// Veths already in the table were filtered by an earlier cfw run, so their
 	// connections were allowed by the table then; the first apply cuts those
 	// of containers whose sets lost anything since (edited rules, a renamed
 	// peer, a changed address). Any other veth is new to the rules.
@@ -79,7 +79,7 @@ func cmdRun() error {
 	switch {
 	case errors.Is(err, nft.ErrNoTable):
 		// Nothing was filtered meanwhile: cut whatever started then.
-		logf("warning: the table is missing; dfw init should have created it. Creating it now with every container blocked")
+		logf("warning: the table is missing; cfw init should have created it. Creating it now with every container blocked")
 		r.cutAll = true
 		if err := nft.Apply(nft.Render(bootRuleset())); err != nil {
 			return err
@@ -139,16 +139,16 @@ func cmdRun() error {
 	if v, err := dc.Version(context.Background()); err == nil {
 		checkEngineVersion(v)
 	}
-	logf("dfw run started")
+	logf("cfw run started")
 
-	var events chan docker.Event
+	var events chan engine.Event
 	tick := time.NewTicker(reconcileEvery)
 	retry := time.NewTimer(retryAfter)
 	retry.Stop()
 	var recheck <-chan time.Time
 	for {
 		if events == nil {
-			ch := make(chan docker.Event, 64)
+			ch := make(chan engine.Event, 64)
 			if err := dc.Events(context.Background(), ch); err != nil {
 				logf("error: %v; retrying", err)
 				retry.Reset(retryAfter)
@@ -162,7 +162,7 @@ func cmdRun() error {
 		select {
 		case _, open := <-events:
 			if !open {
-				logf("warning: Docker event stream ended; reconnecting")
+				logf("warning: engine event stream ended; reconnecting")
 				events = nil
 				continue
 			}
@@ -215,9 +215,9 @@ func (r *runner) config() *rules.Config {
 	case err != nil && r.cfg != nil:
 		logf("error: can't read the active rules (%v); the rules last read still apply", err)
 	case err != nil:
-		logf("error: can't read the active rules (%v); fix %s and run dfw apply", err, rulesPath)
+		logf("error: can't read the active rules (%v); fix %s and run cfw apply", err, rulesPath)
 	case len(cfg.Errors) > 0: // also when it names no network
-		// dfw never saves such rules; someone edited the copy.
+		// cfw never saves such rules; someone edited the copy.
 		logf("error: the active rules in %s are not valid (%s); the rules last read still apply", activeFile, strings.Join(cfg.Errors, "; "))
 	default:
 		r.cfg, r.cfgHash = &cfg, hash
@@ -225,7 +225,7 @@ func (r *runner) config() *rules.Config {
 	return r.cfg
 }
 
-// markApplied tells dfw apply that the active rules are in force: in the
+// markApplied tells cfw apply that the active rules are in force: in the
 // table, with every connection that lost its permission cut.
 // It rewrites the file whenever it differs, since it is deleted before each
 // change to the table.
@@ -259,7 +259,7 @@ func (r *runner) reconcile() (retry bool) {
 	}
 	w, err := gather(context.Background(), r.dc, *cfg, r.ctrs)
 	if err != nil {
-		logf("error: can't read Docker, keeping the current rules: %v", err)
+		logf("error: can't read the container engine, keeping the current rules: %v", err)
 		return true
 	}
 	r.ctrs = map[string]*ctr{}
@@ -299,7 +299,7 @@ func (r *runner) reconcile() (retry bool) {
 	}
 	// The new table may revoke permissions whose connections are cut only
 	// after it is in. Until then, the rules must not count as confirmed, so
-	// that a dfw run restarting in between cuts everything.
+	// that a cfw run restarting in between cuts everything.
 	if err := os.Remove(appliedFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logf("error: can't clear the confirmation, so the previous rules stay in force: %v", err)
 		return true
@@ -388,7 +388,7 @@ func (r *runner) apply(text string, rs nft.Ruleset) (loaded bool, err error) {
 	return true, nil
 }
 
-// check repairs the table if anything but dfw changed it.
+// check repairs the table if anything but cfw changed it.
 func (r *runner) check() {
 	links, err := netlink.Links(-1)
 	if err != nil {
@@ -401,7 +401,7 @@ func (r *runner) check() {
 	case errors.Is(err, nft.ErrNoTable) && r.text == "":
 		// No rules computed yet (no rules or Docker unreachable). Connections
 		// may have started while the table was gone: the first apply cuts them.
-		logf("warning: the table was deleted; restoring it with every container blocked until dfw can compute the rules")
+		logf("warning: the table was deleted; restoring it with every container blocked until cfw can compute the rules")
 		r.cutAll = true
 		boot := bootRuleset()
 		if _, err := r.apply(nft.Render(boot), boot); err != nil {
@@ -426,11 +426,11 @@ func (r *runner) check() {
 	if why == "" {
 		return
 	}
-	logf("warning: table changed outside dfw (%s); restoring it", why)
+	logf("warning: table changed outside cfw (%s); restoring it", why)
 	// While the table was gone or changed, connections the rules don't allow
 	// may have started, and once it is back they pass as established: cut
 	// every container's, and allowed ones reconnect. Not when the last apply
-	// didn't read back as intended, since the difference may then be dfw's
+	// didn't read back as intended, since the difference may then be cfw's
 	// own and every check would cut everything. Until the cuts are done, the
 	// rules don't count as confirmed, so a restart in between cuts them.
 	if r.ok || errors.Is(err, nft.ErrNoTable) {
@@ -506,7 +506,7 @@ var (
 	podmanTested = []string{"6"}
 )
 
-func checkEngineVersion(v docker.Version) {
+func checkEngineVersion(v engine.Version) {
 	name, tested := "Docker", dockerTested
 	if v.Podman() {
 		name, tested = "Podman", podmanTested

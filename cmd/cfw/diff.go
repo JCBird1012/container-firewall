@@ -8,22 +8,22 @@ import (
 	"strings"
 	"time"
 
-	"dfw/internal/docker"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
-// cmdDiff shows what dfw apply would change: how the rules being edited (or
+// cmdDiff shows what cfw apply would change: how the rules being edited (or
 // file) differ from the active ones in what they give each running
 // container. Changes nothing.
 func cmdDiff(file string) error {
 	if !isActive() {
-		return errors.New("dfw is not enabled, so no rules are in force; dfw check shows what dfw enable would apply")
+		return errors.New("cfw is not enabled, so no rules are in force; cfw check shows what cfw enable would apply")
 	}
 	old, _, err := loadActive()
 	if err != nil {
 		return fmt.Errorf("can't read the active rules: %w", err)
 	}
-	for _, e := range old.Errors { // only if a dfw version that read them differently applied them
+	for _, e := range old.Errors { // only if a cfw version that read them differently applied them
 		fmt.Printf("warning: the active rules: %s\n", e)
 	}
 	files, err := readRules(file)
@@ -35,11 +35,11 @@ func cmdDiff(file string) error {
 		for _, e := range cfg.Errors {
 			fmt.Printf("ERROR %s\n", e)
 		}
-		return fmt.Errorf("the rules have %d errors, which dfw apply refuses", len(cfg.Errors))
+		return fmt.Errorf("the rules have %d errors, which cfw apply refuses", len(cfg.Errors))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := docker.New(engineSocks...)
+	dc := engine.New(engineSocks...)
 	was, err := gather(ctx, dc, old, nil)
 	if err != nil {
 		return err

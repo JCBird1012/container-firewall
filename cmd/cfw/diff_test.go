@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"dfw/internal/docker"
-	"dfw/internal/nft"
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/engine"
+	"github.com/JCBird1012/container-firewall/internal/nft"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 // testWorld puts running containers, given as "name@network@address", in a
@@ -21,8 +21,8 @@ func testWorld(text string, ctrs ...string) *world {
 	for i, s := range ctrs {
 		f := strings.Split(s, "@")
 		a := netip.MustParseAddr(f[2])
-		info := &docker.Container{ID: fmt.Sprintf("%016x", i+1) + strings.Repeat("0", 48)}
-		info.NetworkSettings.Networks = map[string]docker.Endpoint{f[1]: {IPAddress: a.String()}}
+		info := &engine.Container{ID: fmt.Sprintf("%016x", i+1) + strings.Repeat("0", 48)}
+		info.NetworkSettings.Networks = map[string]engine.Endpoint{f[1]: {IPAddress: a.String()}}
 		filtered := false
 		for _, n := range cfg.Networks {
 			filtered = filtered || n == f[1]
@@ -108,7 +108,7 @@ allow [late] -> internet
 	}
 }
 
-// TestShow checks the container listing of dfw check (rows by peer) and dfw
+// TestShow checks the container listing of cfw check (rows by peer) and cfw
 // stats (rows by peer and port, with counts and drops).
 func TestShow(t *testing.T) {
 	w := testWorld("network web\nallow [proxy] -> [api]:3000/tcp, [api]:icmp, internet:443/tcp\n",

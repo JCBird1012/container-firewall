@@ -1,2 +1,2 @@
-build/dfw usr/sbin
-debian/modules-load/dfw.conf usr/lib/modules-load.d
+build/cfw usr/sbin
+debian/modules-load/cfw.conf usr/lib/modules-load.d

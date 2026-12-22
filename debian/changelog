@@ -1,3 +1,11 @@
+cfw (0.3.0) UNRELEASED; urgency=medium
+
+  * Fork of dfw 0.2.3, renamed to Container Firewall (cfw).
+  * Podman support: bridge names, resolver, boot protection.
+  * Trusted networks, and partial networks with enforce lines.
+
+ -- Jonathan Caicedo <jonathan@jcaicedo.com>  Tue, 22 Dec 2026 12:00:00 -0500
+
 dfw (0.2.3) unstable; urgency=medium
 
   * New dfw stats [NAME]: for each running container (or those NAME

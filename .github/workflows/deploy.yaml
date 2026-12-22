@@ -1,10 +1,9 @@
 name: build
 
-# Builds the dfw Debian packages for amd64 and arm64 and runs the unit, gate
+# Builds the cfw Debian packages for amd64 and arm64 and runs the unit, gate
 # and acceptance tests on every push and pull request.
-#   push to dev       -> rolling "dev" pre-release -> APT suite "dev"
-#   tag vX.Y.Z (main) -> GitHub release vX.Y.Z    -> APT suite "stable"
-# of the shared APT repository https://lpaolini.github.io/apt (lpaolini/apt).
+#   push to dev       -> rolling "dev" pre-release
+#   tag vX.Y.Z (main) -> GitHub release vX.Y.Z
 
 on:
   push:
@@ -72,12 +71,12 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          mkdir -p /tmp/b && cp -r . /tmp/b/dfw && cd /tmp/b/dfw
-          sed -i "1s/^dfw ([^)]*)/dfw ($VERSION)/" debian/changelog
+          mkdir -p /tmp/b && cp -r . /tmp/b/cfw && cd /tmp/b/cfw
+          sed -i "1s/^cfw ([^)]*)/cfw ($VERSION)/" debian/changelog
           dpkg-buildpackage -us -uc
           DEB_BUILD_OPTIONS=nocheck dpkg-buildpackage -B -us -uc -a arm64 -d -Pcross,nocheck
           cd /tmp/b
-          lintian --pedantic --fail-on error,warning dfw_*_amd64.changes dfw_*_arm64.changes
+          lintian --pedantic --fail-on error,warning cfw_*_amd64.changes cfw_*_arm64.changes
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp *.deb "$GITHUB_WORKSPACE/dist/"
           cd "$GITHUB_WORKSPACE/dist" && sha256sum *.deb > SHA256SUMS
@@ -124,20 +123,19 @@ jobs:
           sleep 1
           ping -c1 -W3 1.1.1.1 && curl -sf -m5 -o /dev/null http://1.0.0.1/
       - name: Build the test image
-        run: printf 'FROM alpine:3.22\nRUN apk add --no-cache socat curl bind-tools tcpdump iproute2\n' | docker build -q -t dfw-tools -
+        run: printf 'FROM alpine:3.22\nRUN apk add --no-cache socat curl bind-tools tcpdump iproute2\n' | docker build -q -t cfw-tools -
       - name: Gate test
         run: |
           sudo PRIO=-150 test/gate.sh q1
           sudo PRIO=-150 N=200 test/gate.sh first
       - name: Acceptance tests
-        run: sudo test/integration.sh dist/dfw_*_amd64.deb
+        run: sudo test/integration.sh dist/cfw_*_amd64.deb
       - name: Unit tests as root, against the real nft
         run: |
-          sudo DFW_TEST_APPLY=1 "$(command -v go)" test ./internal/nft/
+          sudo CFW_TEST_APPLY=1 "$(command -v go)" test ./internal/nft/
 
   # Serialized, so a newer dev push can never replace the dev release while
-  # an older run is still creating it. The APT repository (lpaolini/apt) is
-  # rebuilt from the releases of all its projects.
+  # an older run is still creating it.
   release:
     needs: [package, integration]
     if: needs.package.outputs.channel != 'none'
@@ -170,7 +168,3 @@ jobs:
           gh release create dev dist/* --prerelease --latest=false \
             --target "$GITHUB_SHA" --title "Development build $VERSION" \
             --notes "Automatic build of $GITHUB_SHA from the dev branch. Not for production use."
-      - name: Rebuild the APT repository
-        env:
-          GH_TOKEN: ${{ secrets.APT_REPO_TOKEN }}
-        run: gh workflow run publish.yaml -R lpaolini/apt

@@ -1,41 +1,41 @@
 #!/bin/bash
-# Acceptance tests for dfw. Run as root on a
-# DISPOSABLE Debian 13 machine with Docker and docker compose, with the dfw
+# Acceptance tests for cfw. Run as root on a
+# DISPOSABLE Debian 13 machine with Docker and docker compose, with the cfw
 # package NOT installed, and socat, curl, tcpdump and jq on the host:
 #
-#   ./integration.sh dfw_0.1.0_amd64.deb
+#   ./integration.sh cfw_0.1.0_amd64.deb
 #
 # It installs, enables, upgrades, disables and removes the package, rewrites
-# /etc/dfw/rules (applying it with dfw apply), and runs `nft flush ruleset`. The image dfw-tools must exist:
+# /etc/cfw/rules (applying it with cfw apply), and runs `nft flush ruleset`. The image cfw-tools must exist:
 #   FROM alpine
 #   RUN apk add --no-cache socat curl bind-tools tcpdump iproute2
 #
 # Reboot scenarios need a reboot in the middle; see reboot.sh.
 set -uo pipefail
 
-DEB=${1:?usage: integration.sh path/to/dfw.deb}
-IMG=${IMG:-dfw-tools}
+DEB=${1:?usage: integration.sh path/to/cfw.deb}
+IMG=${IMG:-cfw-tools}
 EXT=${EXT:-1.1.1.1}  # an internet address that answers ping and HTTP
 EXT2=${EXT2:-1.0.0.1} # another one
 P=acc
 NET=${P}_default # a filtered network
 TWO=${P}_two     # another filtered network
-FREE=${P}_free   # a network dfw must leave alone
-IPAM=${P}_ipam   # filtered networks with settings dfw doesn't depend on
+FREE=${P}_free   # a network cfw must leave alone
+IPAM=${P}_ipam   # filtered networks with settings cfw doesn't depend on
 V6=${P}_v6
 RT=${P}_rt
-RULES=/etc/dfw/rules
-RULESD=/etc/dfw/rules.d
+RULES=/etc/cfw/rules
+RULESD=/etc/cfw/rules.d
 FAILED=0
 
-# Preflight: refuse to start rather than fail checks for reasons outside dfw.
+# Preflight: refuse to start rather than fail checks for reasons outside cfw.
 need=()
 for t in socat curl tcpdump jq nsenter journalctl docker; do command -v $t >/dev/null || need+=($t); done
 docker compose version >/dev/null 2>&1 || need+=("docker compose")
 [ ${#need[@]} = 0 ] || { echo "missing on the host: ${need[*]} (apt-get install socat curl tcpdump jq)"; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 2; }
-dpkg-query -W -f='${Status}' dfw 2>/dev/null | grep -q "ok installed" &&
-	{ echo "dfw is installed: run dfw disable and apt-get purge dfw first"; exit 2; }
+dpkg-query -W -f='${Status}' cfw 2>/dev/null | grep -q "ok installed" &&
+	{ echo "cfw is installed: run cfw disable and apt-get purge cfw first"; exit 2; }
 docker image inspect "$IMG" >/dev/null 2>&1 || { echo "image $IMG is missing (see the header)"; exit 2; }
 DIR=$(mktemp -d)
 
@@ -44,8 +44,8 @@ ok() { echo "PASS: $*"; }
 bad() { echo "FAIL: $*"; FAILED=1; }
 yes_() { local d=$1; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
 no_() { local d=$1; shift; if "$@"; then bad "not blocked: $d"; else ok "blocked: $d"; fi; }
-logged() { # logged PATTERN: wait for dfw to log it
-	for _ in $(seq 50); do journalctl -u dfw --since "$START" | grep "$1" >/dev/null && return 0; sleep 0.2; done
+logged() { # logged PATTERN: wait for cfw to log it
+	for _ in $(seq 50); do journalctl -u cfw --since "$START" | grep "$1" >/dev/null && return 0; sleep 0.2; done
 	return 1
 }
 eventually() { # eventually CMD...: retry for up to 10 s
@@ -56,9 +56,9 @@ save_rules() { # save_rules FILE: stdin to FILE atomically, without applying it
 	mkdir -p "$(dirname "$1")"
 	cat >"$1.tmp" && mv "$1.tmp" "$1"
 }
-apply() { # apply: dfw apply, if dfw is running
-	systemctl is-active -q dfw || return 0
-	dfw apply >"$DIR/apply" 2>&1 || { echo "  (dfw apply failed:)"; tail -3 "$DIR/apply"; }
+apply() { # apply: cfw apply, if cfw is running
+	systemctl is-active -q cfw || return 0
+	cfw apply >"$DIR/apply" 2>&1 || { echo "  (cfw apply failed:)"; tail -3 "$DIR/apply"; }
 }
 write_rules() { save_rules "$1" && apply; }  # write_rules FILE: save stdin and apply it
 drop_rules() { rm -f "$1"; apply; }
@@ -75,9 +75,9 @@ ip4() { ipon "$1" $NET; }
 ip6on() { docker inspect -f "{{(index .NetworkSettings.Networks \"$2\").GlobalIPv6Address}}" "$1"; }
 ip6() { ip6on "$1" $NET; }
 gw() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").Gateway}}" "$1"; }
-installed() { dpkg-query -W -f='${Status}' dfw 2>/dev/null | grep "ok installed" >/dev/null; }
+installed() { dpkg-query -W -f='${Status}' cfw 2>/dev/null | grep "ok installed" >/dev/null; }
 key() { echo "c$(docker inspect -f '{{.Id}}' "$1" | cut -c1-16)"; }
-has_rules() { nft list chain bridge fw "$(key "$1")_out" >/dev/null 2>&1; }
+has_rules() { nft list chain bridge cfw "$(key "$1")_out" >/dev/null 2>&1; }
 wait_rules() {
 	for _ in $(seq 100); do has_rules "$1" && return 0; sleep 0.1; done
 	return 1
@@ -101,8 +101,8 @@ cleanup() {
 	docker rm -f ic1 ic2 internet pub pubok fh kk sp squat ct-cli ct-srv ct-new lat dn1 dn2 dn3 nw1 rn1 rn2 rn3 cr1 cr2 cr3 imp $P-b-9 \
 		ia1 ia2 v6a v6b rt1 sc ns1 >/dev/null 2>&1
 	docker network rm $NET $TWO $FREE $IPAM $V6 $RT acc_new >/dev/null 2>&1
-	ip netns del dfwlan 2>/dev/null
-	ip netns del dfwrt 2>/dev/null
+	ip netns del cfwlan 2>/dev/null
+	ip netns del cfwrt 2>/dev/null
 	[ -n "${RPF:-}" ] && sysctl -qw net.ipv4.conf.all.rp_filter="$RPF"
 	rm -rf "$DIR" "$RULESD"
 }
@@ -165,36 +165,36 @@ allow [mh] -> internet
 allow [lanhost] -> any"
 
 say "installing the package changes no traffic"
-installed && { echo "dfw is already installed; remove it first"; exit 1; }
+installed && { echo "cfw is already installed; remove it first"; exit 1; }
 docker compose -p $P -f "$DIR/compose.yaml" up -d >/dev/null 2>&1 || exit 1
 A=acc-a-1 B=acc-b-1 L=acc-lanhost-1 D=acc-d-1 N=acc-n-1 F=acc-f-1 MH=acc-mh-1 T=acc-t-1 T2=acc-t2-1 M2=acc-m2-1
-web $N "$EXT" || { echo "the container has no internet before dfw; fix the test host"; exit 1; }
-dpkg --purge dfw >/dev/null 2>&1 # drop the rules a removed package left behind
+web $N "$EXT" || { echo "the container has no internet before cfw; fix the test host"; exit 1; }
+dpkg --purge cfw >/dev/null 2>&1 # drop the rules a removed package left behind
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$DEB" >/dev/null 2>&1 || dpkg -i "$DEB" >/dev/null
 yes_ "package installed" installed
 yes_ "the package ships a rules file with no rules" sh -c "test -f $RULES && ! grep -v '^#' $RULES | grep -q ."
-no_ "no table after install" nft list table bridge fw
-yes_ "dfw.service neither enabled nor started" sh -c '! systemctl is-enabled -q dfw && ! systemctl is-active -q dfw'
+no_ "no table after install" nft list table bridge cfw
+yes_ "cfw.service neither enabled nor started" sh -c '! systemctl is-enabled -q cfw && ! systemctl is-active -q cfw'
 yes_ "containers still reach the internet" web $N "$EXT"
 
 say "check and enable"
-no_ "dfw enable with the shipped rules (no network)" sh -c "dfw enable >$DIR/enable 2>&1"
+no_ "cfw enable with the shipped rules (no network)" sh -c "cfw enable >$DIR/enable 2>&1"
 printf '%s\nallow [a] -> [b]:5432, oops:\n' "$MAIN" | write_rules $RULES
-no_ "dfw enable with an error in the rules" sh -c "dfw enable >$DIR/enable 2>&1"
+no_ "cfw enable with an error in the rules" sh -c "cfw enable >$DIR/enable 2>&1"
 yes_ "the refusal names the line" grep -q "$RULES:12: destination" "$DIR/enable"
-no_ "nothing changed by the refused enables" sh -c "nft list table bridge fw >/dev/null 2>&1"
+no_ "nothing changed by the refused enables" sh -c "nft list table bridge cfw >/dev/null 2>&1"
 echo "$MAIN" | write_rules $RULES
 printf 'network %s\nallow [a] -> [nobody]\n' "$NET" >"$DIR/candidate"
-dfw check "$DIR/candidate" >"$DIR/check" 2>&1
+cfw check "$DIR/candidate" >"$DIR/check" 2>&1
 yes_ "check FILE checks a candidate file" grep -qF "[nobody] matches no running container" "$DIR/check"
-dfw check >"$DIR/check" 2>&1
+cfw check >"$DIR/check" 2>&1
 yes_ "check lists the containers on the network, and only those" sh -c "grep -q '^  \[acc-a-1\]' $DIR/check && grep -q '^  \[acc-n-1\]' $DIR/check && ! grep -q '^  \[acc-f-1\]' $DIR/check"
 yes_ "check flags the unmentioned container" grep -q "no rule mentions it" "$DIR/check"
 yes_ "check flags the container on two networks" grep -q "is also on network $FREE" "$DIR/check"
-yes_ "dfw enable" dfw enable
-yes_ "dfw.service active" systemctl is-active -q dfw
-yes_ "drop-in installed" test -f /etc/systemd/system/docker.service.d/dfw.conf
-no_ "dfw enable refuses while dfw runs" dfw enable
+yes_ "cfw enable" cfw enable
+yes_ "cfw.service active" systemctl is-active -q cfw
+yes_ "drop-in installed" test -f /etc/systemd/system/docker.service.d/cfw.conf
+no_ "cfw enable refuses while cfw runs" cfw enable
 for c in $A $B $L $D $N $MH $T $T2 $M2; do wait_rules $c || bad "no rules for $c"; done
 
 say "the example: one rule opens one direction, IPv4 and IPv6"
@@ -229,8 +229,8 @@ no_ "t2, on $TWO with no rule, -> $EXT" pings $T2 "$EXT"
 yes_ "m2, on both, -> b:5432 over $NET" tcp $M2 "$(ip4 $B)" 5432
 yes_ "m2 -> t:80 over $TWO" tcp $M2 "$(ipon $T $TWO)" 80
 no_ "t2 -> t:80 (no rule)" tcp $T2 "$(ipon $T $TWO)" 80
-yes_ "both of m2's veths jump to its chains, none is dropped" sh -c "[ \"\$(nft list map bridge fw out_by_port | grep -o '$(key $M2)_out' | wc -l)\" = 2 ]"
-no_ "$TWO's bridge is in the open set" sh -c "nft list set bridge fw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' $TWO | cut -c1-12)"
+yes_ "both of m2's veths jump to its chains, none is dropped" sh -c "[ \"\$(nft list map bridge cfw out_by_port | grep -o '$(key $M2)_out' | wc -l)\" = 2 ]"
+no_ "$TWO's bridge is in the open set" sh -c "nft list set bridge cfw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' $TWO | cut -c1-12)"
 
 say "a compose service counts only on a container Compose named"
 # The labels could come from an image; the name can't.
@@ -243,24 +243,24 @@ serve $P-b-9 -l com.docker.compose.service=b -l com.docker.compose.project=$P
 wait_rules imp; wait_rules $P-b-9
 no_ "imp, labelled as service b, -> $EXT2 (b's rule)" web imp "$EXT2"
 no_ "a -> imp:5432 (a may reach [b])" tcp $A "$(ip4 imp)" 5432
-yes_ "dfw warns that imp's label doesn't count" logged "container imp: rules naming \[b\] don't match it"
+yes_ "cfw warns that imp's label doesn't count" logged "container imp: rules naming \[b\] don't match it"
 yes_ "$P-b-9, named as Compose names b, -> $EXT2" web $P-b-9 "$EXT2"
 docker rm -f imp $P-b-9 >/dev/null
 
-say "on a live system, edits apply only through dfw apply"
+say "on a live system, edits apply only through cfw apply"
 echo "allow [n] -> $EXT" | save_rules $RULESD/n.rules
 sleep 2
-no_ "n -> $EXT after saving a rule in rules.d, before dfw apply" pings $N "$EXT"
-dfw check >"$DIR/check2" 2>&1
+no_ "n -> $EXT after saving a rule in rules.d, before cfw apply" pings $N "$EXT"
+cfw check >"$DIR/check2" 2>&1
 yes_ "check notes the rules differ from those applied" grep -q "differ from those applied" "$DIR/check2"
-dfw diff >"$DIR/diff" 2>&1
+cfw diff >"$DIR/diff" 2>&1
 yes_ "diff shows the saved rule as an addition" grep -qE "^  \+ out +$EXT +any$" "$DIR/diff"
-yes_ "dfw apply" dfw apply
-yes_ "n -> $EXT after dfw apply" pings $N "$EXT"
-dfw diff >"$DIR/diff" 2>&1
+yes_ "cfw apply" cfw apply
+yes_ "n -> $EXT after cfw apply" pings $N "$EXT"
+cfw diff >"$DIR/diff" 2>&1
 yes_ "diff shows no change once applied" grep -q "no running container's rules change" "$DIR/diff"
 : | save_rules $RULESD/n.rules
-dfw diff >"$DIR/diff" 2>&1
+cfw diff >"$DIR/diff" 2>&1
 yes_ "diff shows the removed rule" grep -qE "^  - out +$EXT +any$" "$DIR/diff"
 drop_rules $RULESD/n.rules
 no_ "n -> $EXT after removing the rule and applying" pings $N "$EXT"
@@ -276,18 +276,18 @@ docker exec $A pkill -f "socat - TCP:$(ip4 $B)" 2>/dev/null
 echo "$MAIN" | write_rules $RULES
 yes_ "a -> b:5432 once the rule is back" tcp $A "$(ip4 $B)" 5432
 printf '%s\nallow [b] -> [a]:99999\n' "$MAIN" | save_rules $RULES
-no_ "dfw apply with an error in the rules" sh -c "dfw apply >$DIR/apply 2>&1"
+no_ "cfw apply with an error in the rules" sh -c "cfw apply >$DIR/apply 2>&1"
 yes_ "the refusal names the line and changes nothing" sh -c "grep -q '$RULES:12: destination' $DIR/apply && grep -q 'nothing was changed' $DIR/apply"
 yes_ "a -> b:5432 still allowed (the applied rules stay)" tcp $A "$(ip4 $B)" 5432
 
 say "at start, valid rules are applied; invalid ones fall back to the last applied"
-systemctl stop dfw
+systemctl stop cfw
 { echo "$MAIN"; echo "allow [n] -> $EXT"; } | save_rules $RULES
-systemctl start dfw
+systemctl start cfw
 yes_ "n -> $EXT: the edited rules were applied at start" eventually pings $N "$EXT"
-systemctl stop dfw
+systemctl stop cfw
 printf '%s\nallow [b] -> [a]:99999\n' "$MAIN" | save_rules $RULES
-systemctl start dfw
+systemctl start cfw
 yes_ "invalid rules at start are logged" logged "so the rules last applied are used"
 yes_ "n -> $EXT still: the rules last applied are used" pings $N "$EXT"
 yes_ "a -> b:5432 still allowed" tcp $A "$(ip4 $B)" 5432
@@ -297,23 +297,23 @@ no_ "n -> $EXT once its rule is gone and applied" pings $N "$EXT"
 say "a restart that applies edited rules cuts what they no longer allow"
 docker exec -d $A sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 $B):5432 >/tmp/rst 2>&1"
 sleep 2
-systemctl stop dfw
+systemctl stop cfw
 echo "$MAIN" | grep -vF '[a] -> [b]' | save_rules $RULES
-systemctl start dfw
+systemctl start cfw
 sleep 3
 C1=$(docker exec $A grep -c tick /tmp/rst 2>/dev/null); sleep 2; C2=$(docker exec $A grep -c tick /tmp/rst 2>/dev/null)
 no_ "the long-lived a -> b connection kept flowing after a restart removed its rule ($C1 -> $C2 lines)" sh -c "docker exec $A pgrep -f 'socat - TCP:$(ip4 $B)' >/dev/null && [ '$C2' -gt '$C1' ]"
 docker exec $A pkill -f "socat - TCP:$(ip4 $B)" 2>/dev/null
 echo "$MAIN" | write_rules $RULES
 
-say "a peer renamed while dfw run is down loses its connections at start"
+say "a peer renamed while cfw run is down loses its connections at start"
 serve rn1; serve rn2
 { echo "$MAIN"; echo "allow [rn1] -> [rn2]:5432"; } | write_rules $RULES
 docker exec -d rn1 sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 rn2):5432 >/tmp/rn 2>&1"
 sleep 2
-systemctl stop dfw
+systemctl stop cfw
 docker rename rn2 rn3
-systemctl start dfw
+systemctl start cfw
 sleep 3
 C1=$(docker exec rn1 grep -c tick /tmp/rn 2>/dev/null); sleep 2; C2=$(docker exec rn1 grep -c tick /tmp/rn 2>/dev/null)
 no_ "rn1 -> rn2 kept flowing once rn2 was renamed ($C1 -> $C2 lines)" sh -c "[ '$C2' -gt '$C1' ]"
@@ -328,10 +328,10 @@ sleep 2
 chmod -x /usr/sbin/conntrack # cuts fail from here
 docker rename cr2 cr3
 sleep 3
-yes_ "the rules aren't confirmed while the cut is pending" test ! -e /var/lib/dfw/applied
-systemctl stop dfw
+yes_ "the rules aren't confirmed while the cut is pending" test ! -e /var/lib/cfw/applied
+systemctl stop cfw
 chmod +x /usr/sbin/conntrack
-systemctl start dfw
+systemctl start cfw
 sleep 3
 C1=$(docker exec cr1 grep -c tick /tmp/cr 2>/dev/null); sleep 2; C2=$(docker exec cr1 grep -c tick /tmp/cr 2>/dev/null)
 no_ "cr1 -> cr2 kept flowing after a restart interrupted its cut ($C1 -> $C2 lines)" sh -c "[ '$C2' -gt '$C1' ]"
@@ -340,15 +340,15 @@ echo "$MAIN" | write_rules $RULES
 
 say "a bridge Docker doesn't list stays blocked while a filtered network is missing"
 { echo "$MAIN"; echo "network acc_missing"; } | write_rules $RULES
-ip link add dfwtest0 type bridge
+ip link add cfwtest0 type bridge
 sleep 2
-no_ "dfwtest0 opened while acc_missing doesn't exist" sh -c "nft list set bridge fw open_bridges | grep -q dfwtest0"
-yes_ "dfwtest0 held is logged" logged "bridge dfwtest0 is blocked until every filtered network exists"
+no_ "cfwtest0 opened while acc_missing doesn't exist" sh -c "nft list set bridge cfw open_bridges | grep -q cfwtest0"
+yes_ "cfwtest0 held is logged" logged "bridge cfwtest0 is blocked until every filtered network exists"
 echo "$MAIN" | write_rules $RULES
-yes_ "dfwtest0 is open once every filtered network exists" eventually sh -c "nft list set bridge fw open_bridges | grep -q dfwtest0"
-ip link del dfwtest0
+yes_ "cfwtest0 is open once every filtered network exists" eventually sh -c "nft list set bridge cfw open_bridges | grep -q cfwtest0"
+ip link del cfwtest0
 
-say "addressing: dfw reads each container's addresses, whatever the network's settings"
+say "addressing: cfw reads each container's addresses, whatever the network's settings"
 # Docker 27 added gateway modes, 28 IPv6-only networks; docker.io may be older.
 DV=$(docker version -f '{{.Server.Version}}' | cut -d. -f1)
 docker network create --subnet 10.214.0.0/24 --ip-range 10.214.0.128/25 --gateway 10.214.0.254 \
@@ -398,19 +398,19 @@ fi
 if [ "$DV" -ge 27 ]; then
 	# Routed mode: no NAT, so a LAN host (a namespace routed through the host)
 	# reaches the container's own address, and Docker lets in its published
-	# ports. dfw still allows only what the rules say, from the client's own
+	# ports. cfw still allows only what the rules say, from the client's own
 	# address.
 	ON=$RT serve rt1 -p 80/tcp -p 5432/tcp
 	wait_rules rt1
-	ip netns add dfwrt
-	ip link add dfwrt0 type veth peer name eth0 netns dfwrt
-	ip addr add 203.0.113.1/30 dev dfwrt0 && ip link set dfwrt0 up
-	ip -n dfwrt addr add 203.0.113.2/30 dev eth0 && ip -n dfwrt link set eth0 up
-	ip -n dfwrt route add default via 203.0.113.1
-	routed() { [ "$(ip netns exec dfwrt socat -T3 - "TCP:$(ipon rt1 $RT):$1,connect-timeout=3" </dev/null 2>/dev/null)" = hi ]; }
+	ip netns add cfwrt
+	ip link add cfwrt0 type veth peer name eth0 netns cfwrt
+	ip addr add 203.0.113.1/30 dev cfwrt0 && ip link set cfwrt0 up
+	ip -n cfwrt addr add 203.0.113.2/30 dev eth0 && ip -n cfwrt link set eth0 up
+	ip -n cfwrt route add default via 203.0.113.1
+	routed() { [ "$(ip netns exec cfwrt socat -T3 - "TCP:$(ipon rt1 $RT):$1,connect-timeout=3" </dev/null 2>/dev/null)" = hi ]; }
 	yes_ "routed: LAN host -> rt1:80, by its address, from its own" routed 80
 	no_ "routed: LAN host -> rt1:5432 (published, but no rule)" routed 5432
-	ip netns del dfwrt
+	ip netns del cfwrt
 fi
 
 say "a container that uses another's network gets that one's rules"
@@ -418,7 +418,7 @@ serve ns1
 docker run -d --name sc --network container:ns1 "$IMG" sleep infinity >/dev/null
 printf '%s\nallow [sc] -> %s\n' "$NETS" "$EXT" | write_rules $RULESD/nets.rules
 wait_rules ns1
-dfw check >"$DIR/check3" 2>&1
+cfw check >"$DIR/check3" 2>&1
 yes_ "check says [sc] uses ns1's network" grep -qF "[sc] matches no running container on the filtered networks: it uses the network of [ns1]" "$DIR/check3"
 no_ "sc -> $EXT (its own rule matches nothing)" pings sc "$EXT"
 printf '%s\nallow [ns1] -> %s\n' "$NETS" "$EXT" | write_rules $RULESD/nets.rules
@@ -436,8 +436,8 @@ yes_ "mh on two networks is logged as an error" logged "container $MH: is also o
 docker network create acc_new >/dev/null
 docker run -d --name nw1 --network acc_new "$IMG" sleep infinity >/dev/null
 yes_ "a network created after enable is left alone" eventually web nw1 "$EXT"
-yes_ "its bridge is in the open set" sh -c "nft list set bridge fw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' acc_new | cut -c1-12)"
-yes_ "the filtered network's bridge is not" sh -c "! nft list set bridge fw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' $NET | cut -c1-12)"
+yes_ "its bridge is in the open set" sh -c "nft list set bridge cfw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' acc_new | cut -c1-12)"
+yes_ "the filtered network's bridge is not" sh -c "! nft list set bridge cfw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' $NET | cut -c1-12)"
 docker rm -f nw1 >/dev/null; docker network rm acc_new >/dev/null
 
 # Rules for the containers the rest of the tests start.
@@ -503,33 +503,33 @@ serve fh -p 18183:9999/udp
 { echo "$MAIN"; echo "allow [a] -> [fh]:9999/udp"; } | write_rules $RULES
 wait_rules fh
 yes_ "a -> fh:9999/udp" udp $A "$(ip4 fh)" 9999
-ip netns add dfwlan
-ip link add dfwlan0 type veth peer name eth0 netns dfwlan
+ip netns add cfwlan
+ip link add cfwlan0 type veth peer name eth0 netns cfwlan
 # As a host address, 198.51.100.1 leaves internet ([b] -> internet) at once,
 # not at the 30 s reconcile.
 # No pipe: grep -q would stop reading the table early, and with pipefail
 # nft's SIGPIPE turns a match into a failure.
 # b's set, not the table: the counting rules hold the same ranges, but don't
 # allow anything.
-hole() { [[ $(nft list set bridge fw "$(key $B)_o4") == *198.51.100.2-* ]]; }
+hole() { [[ $(nft list set bridge cfw "$(key $B)_o4") == *198.51.100.2-* ]]; }
 hole && bad "internet has a hole at 198.51.100.1 before the host has it"
-ip addr add 198.51.100.1/30 dev dfwlan0 && ip link set dfwlan0 up
+ip addr add 198.51.100.1/30 dev cfwlan0 && ip link set cfwlan0 up
 for _ in 1 2 3 4; do sleep 0.5; hole && break; done
 yes_ "a new host address leaves internet within 2 s" hole
-ip -n dfwlan addr add 198.51.100.2/30 dev eth0 && ip -n dfwlan link set eth0 up && ip -n dfwlan link set lo up
-ip -n dfwlan addr add "$(ip4 $A)/32" dev lo
-ip -n dfwlan route add default via 198.51.100.1
+ip -n cfwlan addr add 198.51.100.2/30 dev eth0 && ip -n cfwlan link set eth0 up && ip -n cfwlan link set lo up
+ip -n cfwlan addr add "$(ip4 $A)/32" dev lo
+ip -n cfwlan route add default via 198.51.100.1
 RPF=$(sysctl -n net.ipv4.conf.all.rp_filter)
-sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.dfwlan0.rp_filter=0
-fh_drops() { nft list chain bridge fw from_host | sed -n 's/.*ip saddr @peers4 counter packets \([0-9]*\).*/\1/p'; }
+sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.cfwlan0.rp_filter=0
+fh_drops() { nft list chain bridge cfw from_host | sed -n 's/.*ip saddr @peers4 counter packets \([0-9]*\).*/\1/p'; }
 D1=$(fh_drops)
 docker exec fh sh -c "timeout 5 tcpdump -p -n -i eth0 -c1 'udp dst port 9999' >/tmp/fh 2>/dev/null" &
 sleep 1
-for _ in 1 2 3; do echo x | ip netns exec dfwlan socat -u - "UDP:$HOSTIP:18183,bind=$(ip4 $A)"; sleep 0.2; done
+for _ in 1 2 3; do echo x | ip netns exec cfwlan socat -u - "UDP:$HOSTIP:18183,bind=$(ip4 $A)"; sleep 0.2; done
 wait
 D2=$(fh_drops)
 sysctl -qw net.ipv4.conf.all.rp_filter="$RPF"
-ip netns del dfwlan
+ip netns del cfwlan
 yes_ "from_host dropped the forged packets ($D1 -> $D2)" test "${D2:-0}" -gt "${D1:-0}"
 no_ "fh received a packet with a's address from outside" sh -c "docker exec fh grep -q 'UDP' /tmp/fh"
 echo "$MAIN" | write_rules $RULES
@@ -589,7 +589,7 @@ docker rm -f sp >/dev/null
 
 say "a restarted container gets new rules, and a peer's new IP is picked up"
 OLDKEY=$(key $B) OLDIP=$(ip4 $B)
-OLDPORT=$(nft -j list map bridge fw out_by_port | jq -r '.nftables[].map.elem? // empty | .[] | select(.[1].jump.target == "'"${OLDKEY}_out"'") | .[0]' | head -1)
+OLDPORT=$(nft -j list map bridge cfw out_by_port | jq -r '.nftables[].map.elem? // empty | .[] | select(.[1].jump.target == "'"${OLDKEY}_out"'") | .[0]' | head -1)
 docker stop -t 0 $B >/dev/null
 serve squat --ip "$OLDIP"
 docker start $B >/dev/null
@@ -597,7 +597,7 @@ wait_rules $B; wait_rules squat; sleep 0.5
 yes_ "b got a new IP ($OLDIP -> $(ip4 $B))" test "$(ip4 $B)" != "$OLDIP"
 yes_ "a -> b at its new IP" tcp $A "$(ip4 $B)" 5432
 no_ "a -> the container that took b's old IP" tcp $A "$OLDIP" 5432
-no_ "b's old port is gone from the map" sh -c "nft -j list map bridge fw out_by_port | jq -e '.nftables[].map.elem? // empty | .[] | select(.[0] == \"$OLDPORT\")' >/dev/null"
+no_ "b's old port is gone from the map" sh -c "nft -j list map bridge cfw out_by_port | jq -e '.nftables[].map.elem? // empty | .[] | select(.[0] == \"$OLDPORT\")' >/dev/null"
 docker rm -f squat >/dev/null
 
 say "a stale UDP flow can't reach a new container that reuses the IP"
@@ -612,20 +612,20 @@ sleep 7
 no_ "the old flow's packets reach the new container" sh -c "docker exec ct-new grep -q 'UDP' /tmp/got"
 docker rm -f ct-cli ct-new >/dev/null
 
-say "with dfw run down, rules stay and new containers stay blocked"
-systemctl stop dfw
+say "with cfw run down, rules stay and new containers stay blocked"
+systemctl stop cfw
 yes_ "a -> b still allowed" tcp $A "$(ip4 $B)" 5432
 serve kk
 sleep 2
-no_ "new container kk while dfw run is down" pings kk "$EXT"
-systemctl start dfw
-yes_ "kk gets its rules once dfw is back" wait_rules kk
+no_ "new container kk while cfw run is down" pings kk "$EXT"
+systemctl start cfw
+yes_ "kk gets its rules once cfw is back" wait_rules kk
 yes_ "kk -> $EXT" pings kk "$EXT"
-PID1=$(systemctl show -p MainPID --value dfw)
+PID1=$(systemctl show -p MainPID --value cfw)
 kill -9 "$PID1"
-yes_ "a -> b allowed while dfw run is killed" tcp $A "$(ip4 $B)" 5432
+yes_ "a -> b allowed while cfw run is killed" tcp $A "$(ip4 $B)" 5432
 sleep 3
-yes_ "systemd restarted dfw run after a crash" sh -c "systemctl is-active -q dfw && [ \"\$(systemctl show -p MainPID --value dfw)\" != $PID1 ]"
+yes_ "systemd restarted cfw run after a crash" sh -c "systemctl is-active -q cfw && [ \"\$(systemctl show -p MainPID --value cfw)\" != $PID1 ]"
 docker rm -f kk >/dev/null
 
 say "time until a new container's allowed traffic opens"
@@ -667,12 +667,12 @@ yes_ "allow [fpl] -> $EXT: nothing outside its rules escapes" first fpl "udp por
 say "removal is refused while active; an upgrade drops no allowed connection"
 docker exec -d $A sh -c "while sleep 0.2; do echo tick; done | socat - TCP:$(ip4 $B):5432 >/tmp/long 2>&1"
 sleep 2
-no_ "apt remove refused" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq dfw >/dev/null 2>&1"
+no_ "apt remove refused" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq cfw >/dev/null 2>&1"
 yes_ "still installed" installed
-PID1=$(systemctl show -p MainPID --value dfw)
+PID1=$(systemctl show -p MainPID --value cfw)
 dpkg -i "$DEB" >/dev/null 2>&1
-PID2=$(systemctl show -p MainPID --value dfw)
-yes_ "upgrade restarted dfw.service ($PID1 -> $PID2)" test "$PID1" != "$PID2" -a "$PID2" != 0
+PID2=$(systemctl show -p MainPID --value cfw)
+yes_ "upgrade restarted cfw.service ($PID1 -> $PID2)" test "$PID1" != "$PID2" -a "$PID2" != 0
 yes_ "upgrade kept the edited rules" grep -q "^network $NET" $RULES
 C1=$(docker exec $A grep -c tick /tmp/long)
 sleep 2
@@ -680,15 +680,15 @@ C2=$(docker exec $A grep -c tick /tmp/long)
 yes_ "long-lived a -> b connection kept flowing ($C1 -> $C2 lines)" test "$C2" -gt "$C1"
 yes_ "the long-lived connection's client is still running" sh -c "docker exec $A pgrep -f 'socat - TCP' >/dev/null"
 
-say "nft flush ruleset is repaired without restarting dfw run"
-PID1=$(systemctl show -p MainPID --value dfw)
+say "nft flush ruleset is repaired without restarting cfw run"
+PID1=$(systemctl show -p MainPID --value cfw)
 nft flush ruleset
 sleep 1
-yes_ "table restored" sh -c "nft list table bridge fw >/dev/null"
+yes_ "table restored" sh -c "nft list table bridge cfw >/dev/null"
 yes_ "a's rules restored" has_rules $A
 yes_ "a -> b still allowed" tcp $A "$(ip4 $B)" 5432
 no_ "b -> a still blocked" tcp $B "$(ip4 $A)" 5432
-yes_ "dfw run was not restarted" test "$(systemctl show -p MainPID --value dfw)" = "$PID1"
+yes_ "cfw run was not restarted" test "$(systemctl show -p MainPID --value cfw)" = "$PID1"
 yes_ "repair logged" logged "restoring it"
 
 say "a connection opened while the table was gone is cut once it is back"
@@ -705,22 +705,22 @@ C1=$(docker exec $B grep -c tick /tmp/gap 2>/dev/null); sleep 2; C2=$(docker exe
 no_ "b -> a kept flowing after the repair ($C1 -> $C2 lines)" sh -c "[ '$C2' -gt '$C1' ]"
 yes_ "a -> b allowed again after the cut" tcp $A "$(ip4 $B)" 5432
 
-say "Docker restart without dfw run: the boot table"
+say "Docker restart without cfw run: the boot table"
 docker compose -p $P -f "$DIR/compose.yaml" down -t 0 >/dev/null 2>&1
-systemctl stop dfw
-nft delete table bridge fw
+systemctl stop cfw
+nft delete table bridge cfw
 systemctl restart docker # also restores Docker's own rules, gone with the flush
-yes_ "the drop-in's dfw init loaded the table" sh -c "nft list table bridge fw >/dev/null"
-yes_ "it leaves the recorded bridges open" sh -c "nft list set bridge fw open_bridges | grep -q docker0"
+yes_ "the drop-in's cfw init loaded the table" sh -c "nft list table bridge cfw >/dev/null"
+yes_ "it leaves the recorded bridges open" sh -c "nft list set bridge cfw open_bridges | grep -q docker0"
 yes_ "a container on the default bridge reaches the internet" docker run --rm "$IMG" curl -s -m5 -o /dev/null "http://$EXT/"
 
 say "disable and remove"
-yes_ "dfw disable" dfw disable
-no_ "table gone" nft list table bridge fw
-no_ "drop-in gone" test -f /etc/systemd/system/docker.service.d/dfw.conf
+yes_ "cfw disable" cfw disable
+no_ "table gone" nft list table bridge cfw
+no_ "drop-in gone" test -f /etc/systemd/system/docker.service.d/cfw.conf
 docker compose -p $P -f "$DIR/compose.yaml" up -d >/dev/null 2>&1
 yes_ "an unmentioned container reaches the internet again" web $N "$EXT"
-yes_ "apt remove works when disabled" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq dfw >/dev/null 2>&1"
+yes_ "apt remove works when disabled" sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq cfw >/dev/null 2>&1"
 
 echo
 [ $FAILED = 0 ] && echo "ACCEPTANCE: all checks passed" || echo "ACCEPTANCE: FAILURES"

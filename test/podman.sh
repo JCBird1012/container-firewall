@@ -3,29 +3,29 @@
 # cover with Docker: bridge discovery, the dns target, trusted and partial
 # networks, and protection at boot.
 #
-#   test/podman.sh        build dfw and run the tests in a disposable container
+#   test/podman.sh        build cfw and run the tests in a disposable container
 #
 # The container has its own network namespace, Podman and systemd, so nothing
 # on this machine is filtered. Restarting it stands in for a reboot: its
-# namespace, and so dfw's table, are gone. It needs a rootful Podman, and a
+# namespace, and so cfw's table, are gone. It needs a rootful Podman, and a
 # kernel with nf_conntrack_bridge and nft_meta_bridge loaded or loadable.
 set -u
-NAME=dfw-podman-test
+NAME=cfw-podman-test
 
 if [ "${1:-}" != inside ]; then
 	cd "$(dirname "$0")/.." || exit 1
 	T=$(mktemp -d) || exit 1
 	trap 'podman rm -f -t 0 -v $NAME >/dev/null 2>&1; podman rmi -f $NAME >/dev/null 2>&1; rm -rf "$T"' EXIT
 	arch=$(podman info --format '{{.Host.Arch}}')
-	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$T/dfw" ./cmd/dfw || exit 1
+	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -o "$T/cfw" ./cmd/cfw || exit 1
 	CGO_ENABLED=0 GOOS=linux GOARCH=$arch go test -c -o "$T/nft.test" ./internal/nft || exit 1
-	cp test/podman.sh debian/dfw.service "$T/"
+	cp test/podman.sh debian/cfw.service "$T/"
 	cp -r internal/nft/testdata "$T/testdata"
 	cat >"$T/Containerfile" <<-'F'
 		FROM quay.io/podman/stable:latest
 		RUN dnf install -y -q systemd nftables conntrack-tools iproute jq && dnf clean all
-		COPY dfw /usr/sbin/dfw
-		COPY dfw.service /usr/lib/systemd/system/dfw.service
+		COPY cfw /usr/sbin/cfw
+		COPY cfw.service /usr/lib/systemd/system/cfw.service
 		COPY podman.sh nft.test /test/
 		COPY testdata /test/testdata
 		CMD ["/sbin/init"]
@@ -52,7 +52,7 @@ ip6() { podman inspect "$1" | jq -r ".[0].NetworkSettings.Networks[\"$2\"].Globa
 run() { n=$1; shift; podman run -d --name "$n" "$@" $I sh -c "$SRV" >/dev/null || ok failed started "container $n"; }
 get() { if podman exec "$1" wget -q -T 3 -O- "$2" 2>/dev/null | grep -q ok; then echo open; else echo blocked; fi; }
 t() { ok "$(get "$2" "$3")" "$1" "$1: ${4:-$2 -> $3}"; }
-wait_rules() { for _ in $(seq 40); do nft list table bridge fw 2>/dev/null | grep -q "jump c" && sleep 1 && return; sleep .5; done; echo "FAIL  rules never loaded"; F=$((F + 1)); }
+wait_rules() { for _ in $(seq 40); do nft list table bridge cfw 2>/dev/null | grep -q "jump c" && sleep 1 && return; sleep .5; done; echo "FAIL  rules never loaded"; F=$((F + 1)); }
 
 suite() {
 	nginx=$(ip4 nginx shared) vault=$(ip4 vault shared) app=$(ip4 app shared) other=$(ip4 other shared) redis=$(ip4 redis private)
@@ -87,7 +87,7 @@ HOSTIP=$(ip -4 -j addr show eth0 | jq -r '.[0].addr_info[0].local')
 if [ "$2" = main ]; then
 	podman --version
 	say "generated rulesets load into nft"
-	(cd /test && DFW_TEST_APPLY=1 ./nft.test -test.run 'Test' 2>&1 | tail -3)
+	(cd /test && CFW_TEST_APPLY=1 ./nft.test -test.run 'Test' 2>&1 | tail -3)
 	systemctl enable -q --now podman.socket podman-restart.service
 	podman pull -q $I >/dev/null || exit 1
 	podman network create --ipv6 shared >/dev/null
@@ -108,13 +108,13 @@ if [ "$2" = main ]; then
 	run nameless $R --network strict
 	run in1 $R --network inner
 	run in2 $R --network inner
-	say "controls, without dfw"
+	say "controls, without cfw"
 	t open other "http://$(ip4 vault shared)/"
 	t open vault "http://$(ip4 other shared)/"
 	t open redis "http://$HOSTIP:8099/"
 	t open other "http://$(ip4 redis private)/" "other -> redis, routed between networks"
-	mkdir -p /etc/dfw/rules.d
-	cat >/etc/dfw/rules <<-R
+	mkdir -p /etc/cfw/rules.d
+	cat >/etc/cfw/rules <<-R
 		network shared partial
 		network private trusted
 		network inner trusted
@@ -124,8 +124,8 @@ if [ "$2" = main ]; then
 		allow [named] -> [vault2]:80/tcp, dns
 		allow [nameless] -> [vault2]:80/tcp
 	R
-	dfw check | sed 's/^/    /'
-	dfw enable || exit 1
+	cfw check | sed 's/^/    /'
+	cfw enable || exit 1
 	wait_rules
 	suite enabled
 	t open in1 "http://in2/" "trusted internal network, by name"
@@ -144,43 +144,43 @@ if [ "$2" = main ]; then
 	t open other "http://$(ip4 nginx shared)/" "before"
 	podman exec -d other sh -c "nc $(ip4 nginx shared) 81"; sleep 1
 	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 1 "control: a connection is held open"
-	sed -i 's/^enforce .*/enforce [vault], [nginx]/' /etc/dfw/rules
-	dfw diff | sed 's/^/    /'
-	dfw apply 2>&1 | tail -1
+	sed -i 's/^enforce .*/enforce [vault], [nginx]/' /etc/cfw/rules
+	cfw diff | sed 's/^/    /'
+	cfw apply 2>&1 | tail -1
 	t blocked other "http://$(ip4 nginx shared)/" "after"
 	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 0 "its open connection was cut"
-	sed -i 's/^enforce .*/enforce [vault]/' /etc/dfw/rules; dfw apply 2>&1 | tail -1
+	sed -i 's/^enforce .*/enforce [vault]/' /etc/cfw/rules; cfw apply 2>&1 | tail -1
 	t open other "http://$(ip4 nginx shared)/" "reverted"
 
 	say "a bad rules file changes nothing"
-	cp /etc/dfw/rules /tmp/good; echo 'enforce vault' >>/etc/dfw/rules
-	if dfw apply >/dev/null 2>&1; then ok applied refused "apply"; else ok refused refused "apply"; fi
-	cp /tmp/good /etc/dfw/rules
+	cp /etc/cfw/rules /tmp/good; echo 'enforce vault' >>/etc/cfw/rules
+	if cfw apply >/dev/null 2>&1; then ok applied refused "apply"; else ok refused refused "apply"; fi
+	cp /tmp/good /etc/cfw/rules
 
 	say "no container starts unprotected"
-	systemctl stop dfw.service; nft delete table bridge fw
+	systemctl stop cfw.service; nft delete table bridge cfw
 	run late --network shared
-	ok "$(nft list tables | grep -c 'bridge fw')" 1 "the hook loaded the table"
-	t blocked late "http://$(ip4 vault shared)/" "late -> vault, with dfw.service stopped"
+	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table"
+	t blocked late "http://$(ip4 vault shared)/" "late -> vault, with cfw.service stopped"
 	mv /usr/sbin/nft /usr/sbin/nft.off
 	if podman run --rm --network none $I true >/dev/null 2>&1; then ok started refused "container when the table can't be read"; else ok refused refused "container when the table can't be read"; fi
 	mv /usr/sbin/nft.off /usr/sbin/nft
 	podman rm -f -t 0 late >/dev/null
-	systemctl start dfw.service; wait_rules
+	systemctl start cfw.service; wait_rules
 else
 	say "after a reboot"
 	for _ in $(seq 60); do [ "$(podman ps -q | wc -l)" -ge 12 ] && break; sleep 1; done
 	ok "$(podman ps -q | wc -l)" 12 "containers running"
-	ok "$(systemctl is-active dfw-init.service dfw.service podman.socket | sort -u)" active "units"
+	ok "$(systemctl is-active cfw-init.service cfw.service podman.socket | sort -u)" active "units"
 	ok "$(journalctl -b --no-pager | grep -c 'ordering cycle')" 0 "ordering cycles"
-	a=$(systemctl show -P ExecMainExitTimestampMonotonic dfw-init.service) b=$(systemctl show -P ActiveEnterTimestampMonotonic podman.socket)
+	a=$(systemctl show -P ExecMainExitTimestampMonotonic cfw-init.service) b=$(systemctl show -P ActiveEnterTimestampMonotonic podman.socket)
 	ok "$([ "$a" -gt 0 ] && [ "$a" -le "$b" ] && echo yes)" yes "table loaded before Podman's socket opened"
 	wait_rules; sleep 3
 	suite rebooted
 	say "disable"
-	dfw disable
+	cfw disable
 	ok "$(systemctl is-active podman.socket)" active "Podman's socket still up"
-	ok "$(ls /etc/systemd/system/dfw-init.service /etc/containers/oci/hooks.d/dfw.json 2>/dev/null | wc -l)" 0 "files left"
+	ok "$(ls /etc/systemd/system/cfw-init.service /etc/containers/oci/hooks.d/cfw.json 2>/dev/null | wc -l)" 0 "files left"
 	t open other "http://$(ip4 vault shared)/" "everything open again"
 	run after --network shared
 	t open after "http://$(ip4 vault shared)/" "new containers start"

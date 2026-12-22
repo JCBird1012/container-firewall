@@ -9,10 +9,10 @@
 #   test/vm.sh reboot                     reboot and wait for SSH
 #   test/vm.sh down                       delete the VM
 #
-# State lives in $DFW_VM_DIR (default ~/.cache/dfw-vm).
+# State lives in $CFW_VM_DIR (default ~/.cache/cfw-vm).
 set -eu
-D=${DFW_VM_DIR:-$HOME/.cache/dfw-vm}
-NAME=dfw-vm
+D=${CFW_VM_DIR:-$HOME/.cache/cfw-vm}
+NAME=cfw-vm
 IMG_URL=https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2
 
 ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' $NAME; }
@@ -24,22 +24,22 @@ case "${1:-}" in
 up)
 	ENGINE=${2:-docker.io}
 	mkdir -p "$D"
-	docker image inspect dfw-qemu >/dev/null 2>&1 || printf '%s\n' 'FROM debian:trixie' \
+	docker image inspect cfw-qemu >/dev/null 2>&1 || printf '%s\n' 'FROM debian:trixie' \
 		'RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage socat && rm -rf /var/lib/apt/lists/*' |
-		docker build -q -t dfw-qemu - >/dev/null
+		docker build -q -t cfw-qemu - >/dev/null
 	[ -f "$D/base.qcow2" ] || curl -sSfL -o "$D/base.qcow2" "$IMG_URL"
 	[ -f "$D/id" ] || ssh-keygen -q -t ed25519 -N '' -f "$D/id"
 	printf '#cloud-config\ndisable_root: false\nusers:\n  - name: root\n    ssh_authorized_keys: ["%s"]\n' "$(cat "$D/id.pub")" >"$D/user-data"
-	printf 'instance-id: dfw-vm-%s\nlocal-hostname: dfwvm\n' "$(date +%s)" >"$D/meta-data"
+	printf 'instance-id: cfw-vm-%s\nlocal-hostname: cfwvm\n' "$(date +%s)" >"$D/meta-data"
 	docker rm -f $NAME >/dev/null 2>&1 || true
-	docker run --rm -v "$D":/vm -w /vm dfw-qemu sh -c 'rm -f disk.qcow2 seed.iso &&
+	docker run --rm -v "$D":/vm -w /vm cfw-qemu sh -c 'rm -f disk.qcow2 seed.iso &&
 		genisoimage -quiet -output seed.iso -volid cidata -joliet -rock user-data meta-data &&
 		qemu-img create -q -f qcow2 -F qcow2 -b base.qcow2 disk.qcow2 12G'
 	ACCEL="-accel tcg,thread=multi -cpu max"
 	DEV=""
 	[ -e /dev/kvm ] && ACCEL="-accel kvm -cpu host" DEV="--device /dev/kvm"
 	# shellcheck disable=SC2086
-	docker run -d --name $NAME $DEV -v "$D":/vm -w /vm dfw-qemu qemu-system-x86_64 $ACCEL -smp 3 -m 1536 \
+	docker run -d --name $NAME $DEV -v "$D":/vm -w /vm cfw-qemu qemu-system-x86_64 $ACCEL -smp 3 -m 1536 \
 		-display none -serial file:/vm/console.log -monitor unix:/vm/mon.sock,server,nowait \
 		-drive file=disk.qcow2,if=virtio -drive file=seed.iso,if=virtio,media=cdrom \
 		-netdev user,id=n0,hostfwd=tcp::2222-:22,hostfwd=tcp::18080-:18080 -device virtio-net-pci,netdev=n0 >/dev/null
@@ -61,7 +61,7 @@ up)
 			apt-get install -y -qq docker.io docker-compose >/dev/null || apt-get install -y -qq -f >/dev/null
 		fi
 		systemctl enable --now docker >/dev/null 2>&1
-		printf 'FROM alpine:3.22\nRUN apk add --no-cache socat curl bind-tools tcpdump iproute2\n' | docker build -q -t dfw-tools - >/dev/null
+		printf 'FROM alpine:3.22\nRUN apk add --no-cache socat curl bind-tools tcpdump iproute2\n' | docker build -q -t cfw-tools - >/dev/null
 		echo \"\$(uname -r), Docker \$(docker version --format '{{.Server.Version}}')\""
 	;;
 ssh) shift; vssh "$@" ;;

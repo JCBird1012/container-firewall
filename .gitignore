@@ -3,10 +3,11 @@
 /debian/.debhelper/
 /debian/.gocache/
 /debian/.gopath/
-/debian/dfw/
+/debian/cfw/
 /debian/files
 /debian/*.debhelper
 /debian/*.debhelper.log
 /debian/*.substvars
 /debian/debhelper-build-stamp
 /.claude/
+/cfw

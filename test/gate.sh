@@ -1,5 +1,5 @@
 #!/bin/bash
-# Checks the kernel and Docker behaviour dfw relies on. Needs only Docker, nft, tcpdump and socat.
+# Checks the kernel and Docker behaviour cfw relies on. Needs only Docker, nft, tcpdump and socat.
 #
 # Run as root on a DISPOSABLE Debian 13 VM: it loads nf_conntrack_bridge and
 # installs a bridge table that blocks every container on the host.
@@ -7,12 +7,12 @@
 #   PRIO=100 ./gate.sh            # chain priority to test (try -150 and 100)
 #   N=1000 ./gate.sh first        # only question 3, N container starts
 #
-# The test image (dfw-tools) must exist before the table goes in, because the
+# The test image (cfw-tools) must exist before the table goes in, because the
 # table blocks image builds:  FROM alpine  RUN apk add socat curl bind-tools
 set -uo pipefail
 
 PRIO=${PRIO:-100}
-IMG=${IMG:-dfw-tools}
+IMG=${IMG:-cfw-tools}
 EXT=${EXT:-1.1.1.1}
 N=${N:-1000}
 NET=gate
@@ -58,7 +58,7 @@ veth() { nsenter -t "$(docker inspect -f '{{.State.Pid}}' "$1")" -n ip -o link s
 ip4() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$1"; }
 ip6() { docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").GlobalIPv6Address}}" "$1"; }
 
-# rules NAME OUT_RULES IN_RULES: per-container chains, shaped like dfw's.
+# rules NAME OUT_RULES IN_RULES: per-container chains, shaped like cfw's.
 rules() {
 	local n=$1 idx
 	idx=$(veth "$n")

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 var update = flag.Bool("update", false, "rewrite golden files")
@@ -28,7 +28,7 @@ func sample() Ruleset {
 	out, _ := rules.Parse("[b]:5432, 10.10.20.20, internet, [2001:db8::/32]:443/tcp, 10.20.0.0/16:icmp")
 	in, _ := rules.Parse("[b]:8080/tcp, host:80, lan:icmp")
 	anyone, _ := rules.Parse("any")
-	// Counted as dfw check shows them: by the other end.
+	// Counted as cfw check shows them: by the other end.
 	count := func(es []rules.Entry, out bool, line string, idx ...int) Counted {
 		var sel []rules.Entry
 		for _, i := range idx {
@@ -92,11 +92,11 @@ func TestRenderGolden(t *testing.T) {
 }
 
 // TestApplyAndVerify loads the sample into the kernel and reads it back.
-// It changes the host's ruleset, so it runs only with DFW_TEST_APPLY=1 on
+// It changes the host's ruleset, so it runs only with CFW_TEST_APPLY=1 on
 // a disposable machine.
 func TestApplyAndVerify(t *testing.T) {
-	if os.Getenv("DFW_TEST_APPLY") != "1" {
-		t.Skip("set DFW_TEST_APPLY=1 to load rules into the kernel")
+	if os.Getenv("CFW_TEST_APPLY") != "1" {
+		t.Skip("set CFW_TEST_APPLY=1 to load rules into the kernel")
 	}
 	defer Delete()
 	cs := sample()
@@ -104,7 +104,7 @@ func TestApplyAndVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	// nft prints an index as the name of the host interface that has it,
-	// as dfw run's callers map back through netlink.
+	// as cfw run's callers map back through netlink.
 	st, err := List(hostIfnames(t))
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestApplyAndVerify(t *testing.T) {
 		t.Fatal("Diff missed a changed set")
 	}
 	fp := st.Rules
-	if err := Apply("add rule bridge fw from_container accept\n"); err != nil {
+	if err := Apply("add rule bridge cfw from_container accept\n"); err != nil {
 		t.Fatal(err)
 	}
 	st2, _ := List(hostIfnames(t))
@@ -158,8 +158,8 @@ esac
 // TestMissing probes the kernel, which must have every module (Debian's and
 // Ubuntu's do). It runs with the other kernel tests.
 func TestMissing(t *testing.T) {
-	if os.Getenv("DFW_TEST_APPLY") != "1" {
-		t.Skip("set DFW_TEST_APPLY=1 to probe the kernel")
+	if os.Getenv("CFW_TEST_APPLY") != "1" {
+		t.Skip("set CFW_TEST_APPLY=1 to probe the kernel")
 	}
 	miss, err := Missing()
 	if err != nil {
@@ -317,7 +317,7 @@ func Check(text string) error {
 
 // TestParseState checks that a real nft listing of the sample (recorded with
 // nft 1.1.3: unshare -rn sh -c 'nft -f testdata/sample.nft &&
-// nft -j list table bridge fw') reads back as intended, without root.
+// nft -j list table bridge cfw') reads back as intended, without root.
 func TestParseState(t *testing.T) {
 	js, err := os.ReadFile("testdata/sample.json")
 	if err != nil {

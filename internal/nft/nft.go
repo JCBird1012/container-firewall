@@ -1,4 +1,4 @@
-// Package nft renders dfw's bridge table as nft text, applies it with the
+// Package nft renders cfw's bridge table as nft text, applies it with the
 // nft tool, and checks what the kernel holds against what was intended.
 package nft
 
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"dfw/internal/rules"
+	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 // Table identity and placement. Priority -150 runs after bridge conntrack
@@ -27,7 +27,7 @@ import (
 // actually sends to, before Docker's NAT (gate test, questions 1 and 2).
 const (
 	Family   = "bridge"
-	Table    = "fw"
+	Table    = "cfw"
 	Priority = -150
 )
 
@@ -66,11 +66,11 @@ type Container struct {
 	// Open lets everything through but frames sent under another identity,
 	// which its peers' rules rely on. In and Out then only record that.
 	Open bool
-	// Lines to count the new connections of, as dfw check shows them.
+	// Lines to count the new connections of, as cfw check shows them.
 	CountIn, CountOut []Counted
 }
 
-// Counted is one line of dfw check: its text, and what it allows.
+// Counted is one line of cfw check: its text, and what it allows.
 type Counted struct {
 	Line  string
 	Allow rules.Allow
@@ -280,11 +280,11 @@ var baseChains = []struct{ name, hook, dir, match string }{
 	{"to_container", "postrouting", "in", "oif"},
 }
 
-// Ruleset is everything dfw's table holds.
+// Ruleset is everything cfw's table holds.
 type Ruleset struct {
-	// Open lists the bridges dfw leaves alone: every bridge but the filtered
+	// Open lists the bridges cfw leaves alone: every bridge but the filtered
 	// networks'. A veth on any other bridge is blocked unless a container's
-	// chains claim it, so a bridge dfw hasn't seen yet starts out blocked.
+	// chains claim it, so a bridge cfw hasn't seen yet starts out blocked.
 	Open []string
 	// Blocked lists veths that are always dropped: those of filtered
 	// containers on other networks.
@@ -433,7 +433,7 @@ func writeElems(b *strings.Builder, els []string) {
 }
 
 // ErrNoTable means the table doesn't exist.
-var ErrNoTable = errors.New("table bridge fw does not exist")
+var ErrNoTable = errors.New("table bridge cfw does not exist")
 
 func run(stdin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -481,7 +481,7 @@ var modules = []Module{
 func Missing() ([]Module, error) {
 	var miss []Module
 	for _, m := range modules {
-		_, err := run(fmt.Sprintf("table %s dfw_probe { chain c { %s accept; }; }\n", Family, m.probe), "-c", "-f", "-")
+		_, err := run(fmt.Sprintf("table %s cfw_probe { chain c { %s accept; }; }\n", Family, m.probe), "-c", "-f", "-")
 		switch {
 		case err == nil:
 		case strings.Contains(err.Error(), m.err):
