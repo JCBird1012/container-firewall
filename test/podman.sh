@@ -230,7 +230,9 @@ if [ "$2" = main ]; then
 	podman run --rm --uidmap 0:100000:65536 --network shared $I true
 	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table, container with a user namespace"
 	nft delete table bridge cfw
-	runuser -u podman -- sh -c "cd; podman run --rm --network none $I true" >/tmp/rootless 2>&1
+	loginctl enable-linger podman; sleep 2 # rootless Podman needs a login session
+	systemd-run -q --pipe --wait --uid=podman -p PAMName=login -E XDG_RUNTIME_DIR="/run/user/$(id -u podman)" \
+		sh -c "cd; podman run --rm --network none $I true" >/tmp/rootless 2>&1 </dev/null
 	r=$?; [ $r = 0 ] || tail -5 /tmp/rootless
 	ok $r 0 "a rootless container starts"
 	mv /usr/sbin/nft /usr/sbin/nft.off
