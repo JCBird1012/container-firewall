@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/JCBird1012/container-firewall/internal/engine"
 	"github.com/JCBird1012/container-firewall/internal/nft"
 	"github.com/JCBird1012/container-firewall/internal/rules"
 )
@@ -28,7 +29,32 @@ var (
 	// stateFile remembers which bridges to leave open, for cfw init at boot,
 	// before Docker can be asked.
 	stateFile = "/var/lib/cfw/open-bridges"
+	// engineFile holds the socket of the engine cfw was enabled for, so that
+	// another engine starting or stopping never changes which one is read.
+	engineFile = "/var/lib/cfw/engine"
 )
+
+// engineSock returns the socket of the engine cfw was enabled for, or before
+// that, of the first one here. other is a second engine's, if there is one.
+func engineSock() (sock, other string) {
+	if b, err := os.ReadFile(engineFile); err == nil {
+		return strings.TrimSpace(string(b)), ""
+	}
+	docker, err1 := os.Stat(dockerSock)
+	podman, err2 := os.Stat(podmanSock)
+	switch {
+	case err2 != nil:
+		return dockerSock, ""
+	case err1 != nil || os.SameFile(docker, podman): // podman-docker links them
+		return podmanSock, ""
+	}
+	return dockerSock, podmanSock
+}
+
+func newEngine() *engine.Client {
+	sock, _ := engineSock()
+	return engine.New(sock)
+}
 
 // readRules reads the rules being edited: the file only if one is given,
 // else the main rules file and then rules.d/*.rules in name order.

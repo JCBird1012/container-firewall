@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JCBird1012/container-firewall/internal/engine"
 	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
@@ -39,7 +38,7 @@ func cmdDiff(file string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := engine.New(engineSocks...)
+	dc := newEngine()
 	was, err := gather(ctx, dc, old, nil)
 	if err != nil {
 		return err
@@ -67,13 +66,13 @@ func diff(was, now *world) string {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	for _, n := range was.cfg.Networks {
-		if !slices.Contains(now.cfg.Networks, n) {
-			p("- network %s\n", n)
+		if !slices.Contains(now.cfg.Networks, n) || now.cfg.Modes[n] != was.cfg.Modes[n] {
+			p("- network %s\n", strings.TrimSpace(n+" "+was.cfg.Modes[n]))
 		}
 	}
 	for _, n := range now.cfg.Networks {
-		if !slices.Contains(was.cfg.Networks, n) {
-			p("+ network %s\n", n)
+		if !slices.Contains(was.cfg.Networks, n) || now.cfg.Modes[n] != was.cfg.Modes[n] {
+			p("+ network %s\n", strings.TrimSpace(n+" "+now.cfg.Modes[n]))
 		}
 	}
 	before, after := was.byID(), now.byID()
@@ -87,7 +86,7 @@ func diff(was, now *world) string {
 	width := 0
 	for _, w := range []*world{was, now} {
 		for _, c := range w.ctrs {
-			for _, e := range append(slices.Clone(c.in), c.out...) {
+			for _, e := range append(w.perNetwork(c, c.in), w.perNetwork(c, c.out)...) {
 				peer, _ := peerPort(e)
 				width = max(width, len(peer))
 			}
@@ -111,7 +110,7 @@ func diff(was, now *world) string {
 		for _, x := range []struct {
 			dir      string
 			was, now []rules.Entry
-		}{{"in", o.in, n.in}, {"out", o.out, n.out}} {
+		}{{"in", was.perNetwork(o, o.in), now.perNetwork(n, n.in)}, {"out", was.perNetwork(o, o.out), now.perNetwork(n, n.out)}} {
 			for _, sign := range []string{"-", "+"} {
 				es := lines(x.now, x.was)
 				if sign == "+" {
@@ -137,6 +136,24 @@ func diff(was, now *world) string {
 		p("\n%d containers change\n", changed)
 	}
 	return strings.TrimPrefix(b.String(), "\n")
+}
+
+// perNetwork returns es, c's entries, with the one for trusted peers replaced
+// by one for each trusted network c is on, since which those are can change.
+func (w *world) perNetwork(c *ctr, es []rules.Entry) []rules.Entry {
+	var out []rules.Entry
+	for _, e := range es {
+		if e.Zone != rules.ZoneTrusted {
+			out = append(out, e)
+			continue
+		}
+		for _, n := range w.cfg.Networks {
+			if _, on := c.info.NetworkSettings.Networks[n]; on && w.cfg.Modes[n] == rules.Trusted {
+				out = append(out, rules.Entry{Zone: rules.ZoneTrusted + " " + n})
+			}
+		}
+	}
+	return out
 }
 
 // lines returns the entries of es not in except, each once: by the other

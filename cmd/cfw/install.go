@@ -23,8 +23,9 @@ var (
 
 	// Podman has no daemon to hook into: a unit loads the base table at boot,
 	// and a hook does before any container starts, however it is started.
-	// Podman reads only /usr/share for hooks unless told otherwise.
-	hookFile = "/etc/containers/oci/hooks.d/cfw.json"
+	// Podman reads only /usr/share for hooks unless told otherwise. The
+	// directory is cfw's own, so that no other hook starts running with it.
+	hookFile = "/etc/containers/cfw/hooks.d/cfw.json"
 	hookConf = "/etc/containers/containers.conf.d/cfw.conf"
 )
 
@@ -60,7 +61,7 @@ ExecStartPre=/usr/sbin/cfw init
 `
 
 	hookConfText = `[engine]
-hooks_dir = ["/etc/containers/oci/hooks.d", {append=true}]
+hooks_dir = ["/etc/containers/cfw/hooks.d", {append=true}]
 `
 )
 
@@ -128,6 +129,9 @@ func uninstall() error {
 			return err
 		}
 	}
+	// Only if empty.
+	_ = os.Remove(filepath.Dir(hookFile))
+	_ = os.Remove(filepath.Dir(filepath.Dir(hookFile)))
 	if err := systemd("daemon-reload"); err != nil {
 		return err
 	}
@@ -163,8 +167,8 @@ func checkPath(bin string, stat func(string) (os.FileMode, uint32, error)) error
 			return fmt.Errorf("cfw can't run as a service from "+dir+move, bin)
 		}
 	}
-	if strings.Trim(bin, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-") != "" ||
-		strings.ContainsAny(bin, " \"'%$\\") {
+	const plain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-"
+	if strings.ContainsFunc(bin, func(c rune) bool { return !strings.ContainsRune(plain, c) }) {
 		return fmt.Errorf("the path has characters systemd would misread"+move, bin)
 	}
 	for p := bin; ; p = filepath.Dir(p) {
@@ -173,7 +177,7 @@ func checkPath(bin string, stat func(string) (os.FileMode, uint32, error)) error
 			return err
 		}
 		if uid != 0 || mode.Perm()&0o022 != 0 {
-			return fmt.Errorf("others than root can change "+p+move, bin)
+			return fmt.Errorf("root would run %s at every boot, but others can change %s: make it writable by root only (chown root, chmod go-w), or move cfw to a directory that is, such as /usr/sbin", bin, p)
 		}
 		if p == "/" {
 			return nil

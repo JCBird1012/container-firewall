@@ -27,7 +27,8 @@ manage, no fixed addresses, and no changes to your Compose files.
 ## Requirements
 
 - Linux with systemd
-- Rootful Podman or Docker, with bridge networks
+- Rootful Podman or Docker, with bridge networks. Podman needs its API socket:
+  `sudo systemctl enable --now podman.socket`
 - `nft` and `conntrack` (usually packaged as `nftables` and `conntrack-tools`)
 - The `nf_conntrack_bridge` and `nft_meta_bridge` kernel modules
 

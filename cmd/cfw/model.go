@@ -38,6 +38,7 @@ type ctr struct {
 // world is one snapshot of everything rules depend on.
 type world struct {
 	cfg       rules.Config
+	podman    bool
 	bridges   map[string]string       // filtered network -> its bridge device, for those that exist
 	bridgeOf  map[string]int          // bridge network ID -> its bridge's index, for those that exist
 	resolvers map[string][]netip.Addr // network -> where Podman's resolver listens
@@ -62,7 +63,11 @@ func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[s
 	if err != nil {
 		return nil, err
 	}
-	w := &world{cfg: cfg}
+	v, err := dc.Version(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w := &world{cfg: cfg, podman: v.Podman()}
 	var ids []string
 	if slices.ContainsFunc(nets, func(n engine.Network) bool { return slices.Contains(cfg.Networks, n.Name) }) {
 		if ids, err = dc.Running(ctx, cfg.Networks); err != nil {
@@ -87,7 +92,7 @@ func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[s
 	if w.hostAddrs, err = hostAddrs(); err != nil {
 		return nil, err
 	}
-	dns := defaultDNS()
+	dns := defaultDNS(w.podman)
 	for _, id := range ids {
 		c, err := w.container(ctx, dc, id, drivers, dns)
 		var se *engine.StatusError
@@ -357,6 +362,9 @@ func (w *world) container(ctx context.Context, dc *engine.Client, id string, dri
 	}
 	var viaHost []string
 	c.dns, viaHost = upstreamDNS(info, defaults)
+	if w.podman {
+		viaHost = nil // Podman never looks names up from the host
+	}
 	// On networks with Podman's resolver, containers ask only that.
 	var resolvers []netip.Addr
 	for name := range info.NetworkSettings.Networks {
@@ -364,7 +372,7 @@ func (w *world) container(ctx context.Context, dc *engine.Client, id string, dri
 	}
 	if len(resolvers) > 0 {
 		slices.SortFunc(resolvers, netip.Addr.Compare)
-		c.dns, viaHost = resolvers, nil
+		c.dns = resolvers
 	}
 	if len(viaHost) > 0 && len(c.out) > 0 && !c.open {
 		c.warnings = append(c.warnings, "DNS lookups go through the host's resolver "+strings.Join(viaHost, ", ")+" and can't be filtered")
@@ -503,10 +511,10 @@ func matchPorts(info *engine.Container, networks []string, nsid int, inside []ne
 
 // defaultDNS returns the servers containers without --dns use: like Docker,
 // daemon.json's "dns", else the host's resolv.conf (and the systemd-resolved
-// upstreams behind a loopback stub).
-func defaultDNS() []string {
+// upstreams behind a loopback stub). Podman doesn't read daemon.json.
+func defaultDNS(podman bool) []string {
 	var daemon struct{ DNS []string }
-	if b, err := os.ReadFile(daemonJSON); err == nil && json.Unmarshal(b, &daemon) == nil && len(daemon.DNS) > 0 {
+	if b, err := os.ReadFile(daemonJSON); !podman && err == nil && json.Unmarshal(b, &daemon) == nil && len(daemon.DNS) > 0 {
 		return daemon.DNS
 	}
 	servers := nameservers(hostResolvConf)

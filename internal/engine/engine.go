@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"time"
 )
 
@@ -21,17 +20,10 @@ type Client struct {
 	stream *http.Client // the events stream, which never ends
 }
 
-// New returns a client for the first of paths that exists.
-func New(paths ...string) *Client {
+// New returns a client for the socket at path.
+func New(path string) *Client {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			path := paths[0]
-			for _, p := range paths {
-				if _, err := os.Stat(p); err == nil {
-					path = p
-					break
-				}
-			}
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},
 		MaxIdleConns: 4,
@@ -128,9 +120,11 @@ type Version struct {
 }
 
 // Podman reports whether the engine is Podman.
-func (v Version) Podman() bool {
+func (v Version) Podman() bool { return v.has("Podman Engine") }
+
+func (v Version) has(component string) bool {
 	for _, x := range v.Components {
-		if x.Name == "Podman Engine" {
+		if x.Name == component {
 			return true
 		}
 	}
@@ -195,7 +189,7 @@ func (c *Client) isPodman(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if len(v.Components) == 0 {
+	if !v.Podman() && !v.has("Engine") {
 		return false, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
 	}
 	return v.Podman(), nil

@@ -62,7 +62,7 @@ func cmdRun() error {
 		}
 		logf("error: the rules in %s have errors, so the rules last applied are used", filepath.Dir(rulesPath))
 	}
-	dc := engine.New(engineSocks...)
+	dc := newEngine()
 	r := &runner{dc: dc, applied: map[string]nft.Container{}, known: map[int]bool{},
 		logged: map[string]bool{}, strays: map[int]time.Time{}, pending: map[netip.Addr]bool{},
 		cutAll: cutAll, cleared: map[int]bool{}}

@@ -297,7 +297,7 @@ func TestUpstreamDNS(t *testing.T) {
 	} {
 		write(hostResolvConf, tc.resolv)
 		write(daemonJSON, tc.daemon)
-		direct, via := upstreamDNS(tc.ctr, defaultDNS())
+		direct, via := upstreamDNS(tc.ctr, defaultDNS(false))
 		if fmt.Sprint(direct) != tc.direct || fmt.Sprint(via) != tc.via {
 			t.Errorf("%s: direct %v via host %v, want %s %s", tc.name, direct, via, tc.direct, tc.via)
 		}

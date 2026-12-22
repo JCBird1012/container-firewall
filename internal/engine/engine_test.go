@@ -26,6 +26,7 @@ func TestNetworks(t *testing.T) {
 		{"Podman without a bridge name", podmanVersion, `[{"name":"fw","id":"aaaaaaaaaaaa1234","driver":"bridge"}]`, "", true},
 		{"Podman without its own API", podmanVersion, "", "", true},
 		{"unknown engine", `{"Version":"1"}`, "", "", true},
+		{"another engine", `{"Version":"1","Components":[{"Name":"Other"}]}`, "", "", true},
 		{"no version", "", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

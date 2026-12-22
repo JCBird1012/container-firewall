@@ -23,7 +23,7 @@ if [ "${1:-}" != inside ]; then
 	cp -r internal/nft/testdata "$T/testdata"
 	cat >"$T/Containerfile" <<-'F'
 		FROM quay.io/podman/stable:latest
-		RUN dnf install -y -q systemd nftables conntrack-tools iproute jq && dnf clean all
+		RUN dnf install -y -q systemd nftables conntrack-tools iproute jq util-linux curl && dnf clean all
 		COPY cfw /usr/local/bin/cfw
 		COPY podman.sh nft.test /test/
 		COPY testdata /test/testdata
@@ -86,7 +86,7 @@ HOSTIP=$(ip -4 -j addr show eth0 | jq -r '.[0].addr_info[0].local')
 if [ "$2" = main ]; then
 	podman --version
 	say "generated rulesets load into nft"
-	(cd /test && CFW_TEST_APPLY=1 ./nft.test -test.run 'Test' 2>&1 | tail -3)
+	if (cd /test && CFW_TEST_APPLY=1 ./nft.test >/tmp/nft.log 2>&1); then ok pass pass "nft tests"; else tail -20 /tmp/nft.log; ok fail pass "nft tests"; fi
 	systemctl enable -q --now podman.socket podman-restart.service
 	podman pull -q $I >/dev/null || exit 1
 	podman network create --ipv6 shared >/dev/null
@@ -122,12 +122,35 @@ if [ "$2" = main ]; then
 		allow [nginx] -> [vault]:80/tcp, [app]:80/tcp
 		allow [named] -> [vault2]:80/tcp, dns
 		allow [nameless] -> [vault2]:80/tcp
+		allow 192.0.2.2 -> [pub]:80/tcp
 	R
 	cfw check | sed 's/^/    /'
+	# A hook Podman ignores by default must stay ignored.
+	mkdir -p /etc/containers/oci/hooks.d
+	echo '{"version":"1.0.0","hook":{"path":"/usr/bin/touch","args":["touch","/tmp/other-hook"]},"when":{"always":true},"stages":["createRuntime"]}' >/etc/containers/oci/hooks.d/other.json
+
+	say "without conntrack, enable changes nothing"
+	mv /usr/sbin/conntrack /usr/sbin/conntrack.off
+	if cfw enable >/dev/null 2>&1; then ok enabled refused "enable"; else ok refused refused "enable"; fi
+	ok "$(nft list tables | grep -c 'bridge cfw')" 0 "tables left"
+	mv /usr/sbin/conntrack.off /usr/sbin/conntrack
+
 	cfw enable || exit 1
 	wait_rules; sleep 3
 	ok "$(systemctl show -P NRestarts cfw.service) $(systemctl is-active cfw.service)" "0 active" "cfw.service is running"
 	suite enabled
+	ok "$(ls /tmp/other-hook 2>/dev/null)" "" "other hooks run"
+
+	say "published ports"
+	ip netns add client; ip link add lan0 type veth peer name lan1 netns client
+	ip addr add 192.0.2.1/24 dev lan0; ip link set lan0 up
+	ip -n client addr add 192.0.2.2/24 dev lan1; ip -n client addr add 192.0.2.3/24 dev lan1
+	ip -n client link set lan1 up; ip -n client route add default via 192.0.2.1
+	podman run -d --name pub --network strict -p 8088:80 $I sh -c "$SRV" >/dev/null; sleep 3
+	from() { if ip netns exec client curl -s -m 3 --interface "$1" http://192.0.2.1:8088/ | grep -q ok; then echo open; else echo blocked; fi; }
+	ok "$(from 192.0.2.2)" open "allowed LAN client"
+	ok "$(from 192.0.2.3)" blocked "other LAN client"
+	podman rm -f -t 0 pub >/dev/null; ip link del lan0; ip netns del client
 	t open in1 "http://in2/" "trusted internal network, by name"
 
 	say "an unfiltered container can't pose as an allowed one"
@@ -146,10 +169,10 @@ if [ "$2" = main ]; then
 	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 1 "control: a connection is held open"
 	sed -i 's/^enforce .*/enforce [vault], [nginx]/' /etc/cfw/rules
 	cfw diff | sed 's/^/    /'
-	cfw apply 2>&1 | tail -1
+	cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
 	t blocked other "http://$(ip4 nginx shared)/" "after"
 	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 0 "its open connection was cut"
-	sed -i 's/^enforce .*/enforce [vault]/' /etc/cfw/rules; cfw apply 2>&1 | tail -1
+	sed -i 's/^enforce .*/enforce [vault]/' /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
 	t open other "http://$(ip4 nginx shared)/" "reverted"
 
 	say "a bad rules file changes nothing"
@@ -162,6 +185,13 @@ if [ "$2" = main ]; then
 	run late --network shared
 	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table"
 	t blocked late "http://$(ip4 vault shared)/" "late -> vault, with cfw.service stopped"
+	nft delete table bridge cfw
+	podman run --rm --uidmap 0:100000:65536 --network shared $I true
+	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table, container with a user namespace"
+	nft delete table bridge cfw
+	runuser -u podman -- sh -c "cd; podman run --rm --network none $I true" >/tmp/rootless 2>&1
+	r=$?; [ $r = 0 ] || tail -5 /tmp/rootless
+	ok $r 0 "a rootless container starts"
 	mv /usr/sbin/nft /usr/sbin/nft.off
 	if podman run --rm --network none $I true >/dev/null 2>&1; then ok started refused "container when the table can't be read"; else ok refused refused "container when the table can't be read"; fi
 	mv /usr/sbin/nft.off /usr/sbin/nft
@@ -180,7 +210,7 @@ else
 	say "disable"
 	cfw disable
 	ok "$(systemctl is-active podman.socket)" active "Podman's socket still up"
-	ok "$(ls /etc/systemd/system/cfw*.service /etc/containers/oci/hooks.d/cfw.json /etc/containers/containers.conf.d/cfw.conf /etc/modules-load.d/cfw.conf 2>/dev/null | wc -l)" 0 "files left"
+	ok "$(ls /etc/systemd/system/cfw*.service /etc/containers/cfw /etc/containers/containers.conf.d/cfw.conf /etc/modules-load.d/cfw.conf 2>/dev/null | wc -l)" 0 "files left"
 	t open other "http://$(ip4 vault shared)/" "everything open again"
 	run after --network shared
 	t open after "http://$(ip4 vault shared)/" "new containers start"

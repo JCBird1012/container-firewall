@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -16,16 +17,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JCBird1012/container-firewall/internal/engine"
 	"github.com/JCBird1012/container-firewall/internal/netlink"
 	"github.com/JCBird1012/container-firewall/internal/nft"
 	"github.com/JCBird1012/container-firewall/internal/rules"
 )
 
 var (
-	version     = "dev"
-	engineSocks = []string{"/var/run/docker.sock", "/run/podman/podman.sock"}
-	systemctl   = "/usr/bin/systemctl"
+	version    = "dev"
+	dockerSock = "/var/run/docker.sock"
+	podmanSock = "/run/podman/podman.sock"
+	systemctl  = "/usr/bin/systemctl"
 )
 
 const usage = `usage: cfw <command>
@@ -97,6 +98,9 @@ func main() {
 // cmdInit loads the base table if it is missing or damaged. It never touches
 // an intact table, so containers keep their rules when Docker restarts.
 func cmdInit() error {
+	if rootless() {
+		return nil
+	}
 	// docker.service may have no start timeout, so enforce our own.
 	t := time.AfterFunc(60*time.Second, func() {
 		logf("error: cfw init timed out")
@@ -128,6 +132,16 @@ func cmdInit() error {
 		return errors.New("the base table did not load as intended")
 	}
 	return nil
+}
+
+// rootless reports whether this runs in a user namespace of its own, as
+// Podman's hook does for a rootless container, which cfw can't filter. Seen
+// from the namespace the system runs in, both maps read the same. If they
+// can't be read, it is taken not to be, so the container doesn't start.
+func rootless() bool {
+	own, err1 := os.ReadFile("/proc/self/uid_map")
+	system, err2 := os.ReadFile("/proc/1/uid_map")
+	return err1 == nil && err2 == nil && !bytes.Equal(own, system)
 }
 
 // verify confirms the kernel's table is what rs intends.
@@ -174,7 +188,7 @@ func initLive() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, engine.New(engineSocks...), cfg, nil)
+	w, err := gather(ctx, newEngine(), cfg, nil)
 	if err != nil {
 		return fmt.Errorf("can't read the container engine, nothing was changed: %w", err)
 	}
@@ -196,6 +210,9 @@ func initLive() error {
 	}
 	failed := 0
 	for _, c := range w.ctrs {
+		if c.open {
+			continue // connections to filtered ones are cut at those
+		}
 		for _, a := range c.addrs {
 			if err := cutAddr(a); err != nil {
 				logf("error: %v", err)
@@ -232,7 +249,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	if len(cfg.Networks) == 0 {
 		return len(cfg.Errors), files, nil
 	}
-	p, err := kernelProblem()
+	p, err := missing()
 	if err != nil {
 		return 0, nil, err
 	}
@@ -241,7 +258,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	dc := engine.New(engineSocks...)
+	dc := newEngine()
 	w, err := gather(ctx, dc, cfg, nil)
 	if err != nil {
 		return 0, nil, err
@@ -293,7 +310,7 @@ func cmdStats(name string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	w, err := gather(ctx, engine.New(engineSocks...), cfg, nil)
+	w, err := gather(ctx, newEngine(), cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -446,8 +463,12 @@ func peerPort(e rules.Entry) (peer, port string) {
 	return e.String(), port
 }
 
-// kernelProblem names the modules cfw needs that the kernel lacks, if any.
-func kernelProblem() (string, error) {
+// missing names what cfw needs that this system lacks, if anything: the
+// conntrack tool, or kernel modules.
+func missing() (string, error) {
+	if _, err := exec.LookPath(conntrackPath); err != nil {
+		return "cfw needs " + conntrackPath + "; install conntrack-tools (conntrack on Debian and Ubuntu)", nil
+	}
 	miss, err := nft.Missing()
 	if err != nil || len(miss) == 0 {
 		return "", err
@@ -480,29 +501,43 @@ func cmdEnable() error {
 	if err != nil {
 		return err
 	}
-	p, err := kernelProblem()
+	p, err := missing()
 	if err != nil {
 		return err
 	}
 	if p != "" {
 		return errors.New(p + "; nothing was changed")
 	}
+	// Left by an earlier enable that failed.
+	if err := os.Remove(engineFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	sock, other := engineSock()
+	if other != "" {
+		logf("warning: both Docker and Podman are here; cfw filters only the one at %s, not the one at %s", sock, other)
+	}
 	files, err := checkRules()
 	if err != nil {
+		return err
+	}
+	if err := writeAtomic(engineFile, []byte(sock+"\n")); err != nil {
 		return err
 	}
 	if _, err := saveActive(files); err != nil {
 		return err
 	}
-	v, err := engine.New(engineSocks...).Version(context.Background())
+	v, err := newEngine().Version(context.Background())
 	if err != nil {
 		return err
 	}
-	if err := initLive(); err != nil {
-		return err
+	if err = initLive(); err == nil {
+		err = install(bin, v.Podman())
 	}
-	if err := install(bin, v.Podman()); err != nil {
-		return err
+	if err != nil {
+		if _, e := nft.List(nil); errors.Is(e, nft.ErrNoTable) {
+			return err
+		}
+		return fmt.Errorf("%w\ncfw is only partly enabled, and new containers may stay blocked: run cfw enable again, or cfw disable to undo it", err)
 	}
 	logf("cfw is enabled")
 	return nil
@@ -554,6 +589,9 @@ func cmdDisable() error {
 		return err
 	}
 	if err := nft.Delete(); err != nil && !errors.Is(err, nft.ErrNoTable) {
+		return err
+	}
+	if err := os.Remove(engineFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	logf("cfw is disabled; containers are no longer filtered")

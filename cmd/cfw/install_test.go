@@ -17,6 +17,7 @@ func TestCheckPath(t *testing.T) {
 		{"/home/me/go/bin/cfw", "", 0, 0, false},
 		{"/root/go/bin/cfw", "", 0, 0, false},
 		{"/opt/a b/cfw", "", 0, 0, false},
+		{"/opt/a\tb/cfw", "", 0, 0, false},
 		{"/opt/cfw", "/opt/cfw", 0o755, 1000, false},
 		{"/opt/x/cfw", "/opt/x", 0o775, 0, false},
 		{"/opt/x/cfw", "/opt", 0o757, 0, false},

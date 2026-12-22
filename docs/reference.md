@@ -51,7 +51,7 @@ comma-separated list. The destination may end in `:port`, `:port/tcp`,
 | `lan` | `rfc1918` plus fc00::/7, except `host` |
 | `host` | The host's own addresses and the gateways of the container's filtered networks |
 | `any` | Every IPv4 and IPv6 address: all the zones above and the ranges `internet` leaves out. `allow [foo] -> any` gives `foo` the outbound access it has without cfw |
-| `dns` | Destination only, no port. With Podman, its resolver on the gateways of the container's networks. With Docker, the container's upstream DNS servers on port 53, from its `dns:` option, else `"dns"` in `/etc/docker/daemon.json`, else the host's resolv.conf (never the container's own) |
+| `dns` | Destination only, no port. With Podman, its resolver on the gateways of the container's networks. With Docker, the container's upstream DNS servers on port 53, from its `dns:` option, else `"dns"` in `/etc/docker/daemon.json`, else the host's resolv.conf (never the container's own). Podman networks without a resolver work the same, but ignore `daemon.json` |
 
 - **One side must be a container.** A rule between two containers opens the
   source's outbound and the destination's inbound.
@@ -136,15 +136,15 @@ Enabling immediately cuts off every container on the filtered networks that
 no rule mentions, so review first:
 
 1. Create the networks and attach the containers.
-2. Write `/etc/cfw/rules` (the installed file has commented examples). Check
+2. Write `/etc/cfw/rules` (see the [examples](example.rules)). Check
    a draft with `sudo cfw check FILE`.
 3. Run `sudo cfw check`. It lists rule errors, kernel modules cfw needs but
    can't find, each container with its rules, names that match no
    container, containers also on unfiltered networks, and bridges it will
    block because a filtered network doesn't exist yet.
-4. Run `sudo cfw enable`. It refuses rules with errors, or a kernel without
-   the modules cfw needs. Otherwise it loads the table with every
-   container's rules in one transaction, cuts tracked connections so only
+4. Run `sudo cfw enable`. It refuses rules with errors, or a system without
+   the kernel modules and tools cfw needs. Otherwise it loads the table with every
+   container's rules in one transaction, cuts the filtered containers' tracked connections so only
    allowed ones resume (a brief interruption), makes the
    base table load before any container starts (with Docker, a
    `docker.service` drop-in; with Podman, `cfw-init.service` and an OCI

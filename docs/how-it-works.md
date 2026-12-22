@@ -220,15 +220,18 @@ everything beyond the network still needs a rule.
 
 ## Podman
 
-- cfw uses the first of `/var/run/docker.sock` and `/run/podman/podman.sock`
-  that exists, and asks the engine which one it is.
+- `cfw enable` uses the first of `/var/run/docker.sock` and
+  `/run/podman/podman.sock` that exists, asks the engine which one it is, and
+  keeps to that one until `cfw disable`. With both engines on one host, only
+  Docker's containers are filtered.
 - Podman's Docker-compatible API leaves out bridge names, so they come from its
   own API. If one is missing, cfw keeps the rules it has instead of guessing.
 - `dns` is the gateways of the container's networks that have a resolver.
 - Podman has no daemon to hook into. `cfw enable` installs `cfw-init.service`,
   which loads the base table before Podman's units, and an OCI hook that runs
   `cfw init` before each container starts. If the table can't be loaded, the
-  container doesn't start.
+  container doesn't start. For rootless containers, which cfw can't filter, the
+  hook does nothing.
 
 ## Resolving rules
 
@@ -380,7 +383,7 @@ it, and `cfw disable` removes it:
   package ships them in `/usr/lib/systemd/system`, those are used instead.
 - `/etc/modules-load.d/cfw.conf`
 - Docker: `/etc/systemd/system/docker.service.d/cfw.conf`
-- Podman: `/etc/containers/oci/hooks.d/cfw.json`, and
+- Podman: `/etc/containers/cfw/hooks.d/cfw.json`, and
   `/etc/containers/containers.conf.d/cfw.conf`, which has Podman read hooks
   from there. `podman.service` is restarted to pick it up; containers keep
   running.

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -161,4 +162,57 @@ func TestOnly(t *testing.T) {
 	if w.only("nobody") {
 		t.Error("only(nobody) matched")
 	}
+}
+
+// A network's mode changes what its containers may do, even for one that was
+// on a trusted network already.
+func TestDiffModes(t *testing.T) {
+	build := func(text string) *world {
+		w := testWorld(text, "app@a@10.0.0.2")
+		c := w.ctrs[0]
+		c.info.NetworkSettings.Networks["b"] = engine.Endpoint{IPAddress: "10.1.0.2"}
+		c.setRules(w.cfg)
+		return w
+	}
+	want := `- network b
++ network b trusted
+
+[app]
+  + in  trusted b  any
+  + out trusted b  any
+
+1 container changes
+`
+	if got := diff(build("network a trusted\nnetwork b\n"), build("network a trusted\nnetwork b trusted\n")); got != want {
+		t.Errorf("diff =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestEngineSock(t *testing.T) {
+	dir := t.TempDir()
+	d, p, f := dockerSock, podmanSock, engineFile
+	defer func() { dockerSock, podmanSock, engineFile = d, p, f }()
+	dockerSock, podmanSock, engineFile = dir+"/docker", dir+"/podman", dir+"/engine"
+	check := func(sock, other string) {
+		t.Helper()
+		if s, o := engineSock(); s != sock || o != other {
+			t.Errorf("got %q, %q, want %q, %q", s, o, sock, other)
+		}
+	}
+	touch := func(path, text string) {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	touch(podmanSock, "")
+	check(podmanSock, "")
+	if err := os.Symlink(podmanSock, dockerSock); err != nil {
+		t.Fatal(err)
+	}
+	check(podmanSock, "")
+	os.Remove(dockerSock)
+	touch(dockerSock, "")
+	check(dockerSock, podmanSock)
+	touch(engineFile, podmanSock+"\n")
+	check(podmanSock, "")
 }
