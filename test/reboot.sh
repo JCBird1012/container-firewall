@@ -72,7 +72,7 @@ verify)
 	systemctl stop cfw-capture.service
 	# Packets seen leaving a container's veth toward the bridge are fine; any
 	# copy seen elsewhere got past the bridge.
-	tcpdump -r $PCAP -n 2>/dev/null >/var/tmp/cfw-reboot.all
+	tcpdump -r $PCAP -nn 2>/dev/null >/var/tmp/cfw-reboot.all
 	grep '\.9997: ' /var/tmp/cfw-reboot.all >/var/tmp/cfw-reboot.txt
 	total=$(wc -l </var/tmp/cfw-reboot.txt)
 	escaped=$(grep -Evc ' veth[0-9a-f]+ (In|B|P|M) ' /var/tmp/cfw-reboot.txt)

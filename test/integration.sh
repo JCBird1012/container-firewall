@@ -391,7 +391,7 @@ if [ "$DV" -ge 28 ]; then
 	ON=$V6 serve v6a
 	ON=$V6 serve v6b
 	wait_rules v6a; wait_rules v6b
-	yes_ "IPv6-only: v6a has no IPv4 address" test -z "$(ipon v6a $V6)"
+	yes_ "IPv6-only: v6a has no IPv4 address" test -z "$(docker inspect v6a | jq -r ".[0].NetworkSettings.Networks[\"$V6\"].IPAddress")"
 	yes_ "IPv6-only: v6a -> v6b:80" tcp v6a "[$(ip6on v6b $V6)]" 80
 	no_ "IPv6-only: v6a -> v6b:5432 (port not allowed)" tcp v6a "[$(ip6on v6b $V6)]" 5432
 	no_ "IPv6-only: v6b -> v6a:80 (no rule that way)" tcp v6b "[$(ip6on v6a $V6)]" 80
