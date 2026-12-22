@@ -175,7 +175,10 @@ func (w *world) classify(nets []docker.Network) (fwIndex map[int]bool, drivers m
 			}
 			continue
 		}
-		b := n.Options["com.docker.network.bridge.name"]
+		b := n.Bridge
+		if b == "" {
+			b = n.Options["com.docker.network.bridge.name"]
+		}
 		if b == "" && len(n.ID) >= 12 {
 			b = "br-" + n.ID[:12]
 		}

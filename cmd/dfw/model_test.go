@@ -53,6 +53,24 @@ func TestClassify(t *testing.T) {
 	}
 }
 
+// Podman's bridges aren't named after the network ID.
+func TestClassifyPodman(t *testing.T) {
+	w := &world{cfg: rules.Config{Networks: []string{"fw"}}, links: []netlink.Link{
+		{Index: 1, Name: "podman1", Kind: "bridge"}, // fw
+		{Index: 2, Name: "podman2", Kind: "bridge"}, // free
+	}}
+	fw, _ := w.classify([]docker.Network{
+		{ID: "aaaaaaaaaaaa1234", Name: "fw", Driver: "bridge", Bridge: "podman1"},
+		{ID: "bbbbbbbbbbbb1234", Name: "free", Driver: "bridge", Bridge: "podman2"},
+	})
+	if want := []string{"podman2"}; !slices.Equal(w.open, want) {
+		t.Errorf("open = %v, want %v", w.open, want)
+	}
+	if len(fw) != 1 || !fw[1] || w.bridges["fw"] != "podman1" {
+		t.Errorf("filtered bridges = %v %v, want podman1", fw, w.bridges)
+	}
+}
+
 func TestMatchPorts(t *testing.T) {
 	mac1, _ := net.ParseMAC("02:42:0a:00:00:02")
 	mac2, _ := net.ParseMAC("02:42:0a:01:00:02")
@@ -174,6 +192,8 @@ func TestGatherUnreadable(t *testing.T) {
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/version":
+			io.WriteString(w, `{"Version":"29.0.0","Components":[{"Name":"Engine"}]}`)
 		case "/networks":
 			io.WriteString(w, `[{"Id":"aaaaaaaaaaaa1234","Name":"fw","Driver":"bridge"}]`)
 		case "/containers/json":

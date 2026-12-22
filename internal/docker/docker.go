@@ -1,5 +1,5 @@
-// Package docker is a minimal read-only client for the Docker Engine API.
-// It uses only GET endpoints.
+// Package docker is a minimal read-only client for the Docker Engine API,
+// which Podman also serves. It uses only GET endpoints.
 package docker
 
 import (
@@ -18,6 +18,7 @@ import (
 type Client struct {
 	hc     *http.Client // requests with a timeout
 	stream *http.Client // the events stream, which never ends
+	podman *bool        // whether Podman answers; nil until known
 }
 
 // New returns a client for the socket at path.
@@ -107,11 +108,13 @@ type Network struct {
 	Name    string
 	Driver  string
 	Options map[string]string
+	Bridge  string `json:"network_interface"` // Podman only
 }
 
-// Version is Docker's version information.
+// Version is the engine's version information.
 type Version struct {
-	Version string
+	Version    string
+	Components []struct{ Name string }
 }
 
 // Running lists the IDs of running containers attached to any of networks.
@@ -141,12 +144,51 @@ func (c *Client) Inspect(ctx context.Context, id string) (*Container, error) {
 }
 
 // Networks lists all networks.
+//
+// Podman's Docker-compatible list leaves out the bridge names, and they don't
+// follow Docker's naming, so a guess would leave a filtered bridge open. Its
+// own API has them; without one, this fails rather than guess.
 func (c *Client) Networks(ctx context.Context) ([]Network, error) {
+	podman, err := c.isPodman(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var ns []Network
-	return ns, c.get(ctx, "/networks", &ns)
+	if !podman {
+		return ns, c.get(ctx, "/networks", &ns)
+	}
+	if err := c.get(ctx, "/v5.0.0/libpod/networks/json", &ns); err != nil {
+		return nil, err
+	}
+	for _, n := range ns {
+		if n.Driver == "bridge" && n.Bridge == "" {
+			return nil, fmt.Errorf("podman: network %s has no bridge name", n.Name)
+		}
+	}
+	return ns, nil
 }
 
-// Version returns Docker's version.
+// isPodman reports whether the engine is Podman. It fails if that can't be
+// told, since taking Podman for Docker would leave containers unfiltered.
+func (c *Client) isPodman(ctx context.Context) (bool, error) {
+	if c.podman == nil {
+		v, err := c.Version(ctx)
+		if err != nil {
+			return false, err
+		}
+		if len(v.Components) == 0 {
+			return false, fmt.Errorf("docker: can't tell whether the engine is Docker or Podman")
+		}
+		podman := false
+		for _, x := range v.Components {
+			podman = podman || x.Name == "Podman Engine"
+		}
+		c.podman = &podman
+	}
+	return *c.podman, nil
+}
+
+// Version returns the engine's version.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var v Version
 	return v, c.get(ctx, "/version", &v)
