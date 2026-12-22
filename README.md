@@ -21,8 +21,8 @@ manage, no fixed addresses, and no changes to your Compose files.
   blocked.
 
 > [!WARNING]
-> Experimental. Podman is tested in a disposable container, not yet in
-> production. Docker hasn't been retested since the fork.
+> Experimental. Podman and Docker are both tested end to end on every push, but
+> `cfw` hasn't been used in production yet.
 
 ## Requirements
 
