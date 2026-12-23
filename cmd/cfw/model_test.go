@@ -414,6 +414,11 @@ func TestLostSince(t *testing.T) {
 	if lostSince(wasOpen, open) {
 		t.Errorf("an open container lost something to an upgrade")
 	}
+	readdressed := c("1.1.1.1", "2.2.2.2")
+	readdressed.Ports = []nft.Port{{Ifindex: 11, MAC: mac, IPv4: netip.MustParseAddr("10.0.0.3")}}
+	if !lostSince(prev, readdressed) {
+		t.Errorf("a container with another address has lost its old one")
+	}
 	moved := open
 	moved.Ports = []nft.Port{{Ifindex: 11, MAC: mac, IPv4: netip.MustParseAddr("10.0.0.3")}}
 	if !lostSince(wasOpen, moved) {

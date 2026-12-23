@@ -2,6 +2,7 @@ package nft
 
 import (
 	"flag"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -218,75 +219,84 @@ func TestLinkLocal(t *testing.T) {
 	}
 }
 
-// TestChainOrder locks in the ordering a container's chains depend on to be
+// TestChainOrder locks in the ordering a container's frames depend on to be
 // safe. A frame a container can put on the wire with CAP_NET_RAW (any
 // ethertype, including an 802.1Q/802.1ad VLAN tag, any source MAC or IP) must
-// meet a drop before any accept can let it out. nftables reads a VLAN tag's
-// TPID as the ether type, so the first rule's ethertype allow-list drops
-// tagged and other non-IP frames (verified against nft 1.1.3 in the bridge
-// family). If these rules are ever reordered, a crafted frame could escape.
+// not reach an accept unless its port, MAC and address are its own. nftables
+// reads a VLAN tag's TPID as the ether type, so no rule that spells out IP or
+// ARP matches a tagged frame, and it ends at link_out's drop. If these rules
+// are ever reordered, a crafted frame could escape.
 func TestChainOrder(t *testing.T) {
-	out, in := chains(sample().Containers[0])
-	const ethDrop = "ether type != { arp, ip, ip6 } drop"
-	if out[0] != ethDrop || in[0] != ethDrop {
-		t.Fatalf("ethertype allow-list is not the first rule of both chains:\nout[0]=%q\nin[0]=%q", out[0], in[0])
+	base := map[string][]string{}
+	for _, ch := range baseChains {
+		base[ch.name] = ch.rules
 	}
+	// Every frame from or to a filtered port goes through the filtered
+	// chains, which lead to a container's chains only by its own address, and
+	// else to the link chains, which end in a drop.
+	for _, tc := range []struct{ dir, dev, own string }{{"out", "iif", "iif . ether saddr . ip%s saddr"}, {"in", "oif", "oif . ip%s daddr"}} {
+		hook := map[string]string{"out": "from_container", "in": "to_container"}[tc.dir]
+		if got, want := base[hook][0], tc.dev+" vmap @"+tc.dir+"_by_port"; got != want {
+			t.Errorf("%s starts with %q, want %q", hook, got, want)
+		}
+		want := []string{
+			"ether type ip " + fmt.Sprintf(tc.own, "") + " vmap @" + tc.dir + "_by_ip4",
+			"ether type ip6 " + fmt.Sprintf(tc.own, "6") + " vmap @" + tc.dir + "_by_ip6",
+			"goto link_" + tc.dir,
+		}
+		if got := base["filtered_"+tc.dir]; !slices.Equal(got, want) {
+			t.Errorf("filtered_%s is %q, want %q", tc.dir, got, want)
+		}
+		link := base["link_"+tc.dir]
+		if link[len(link)-1] != "drop" {
+			t.Errorf("link_%s doesn't end in a drop: %q", tc.dir, link)
+		}
+	}
+	// What passes without rules is pinned to the sender's port, MAC and
+	// addresses, and held to its plain size.
+	for _, r := range base["link_out"][:len(base["link_out"])-1] {
+		from, size := "iif . ether saddr . ip6 saddr @nd_from", "ip6 length <= 32"
+		if strings.HasPrefix(r, "ether type arp") {
+			from, size = "iif . ether saddr . arp saddr ether . arp saddr ip @arp_from", "meta length <= 46"
+		}
+		if !strings.Contains(r, from) || !strings.Contains(r, size) || strings.Contains(r, "!=") {
+			t.Errorf("link_out accepts more than a container's own: %q", r)
+		}
+	}
+	for _, s := range portSets(sample()) {
+		for _, e := range s.elems {
+			by, key := strings.HasSuffix(s.name, "_by_port"), strings.HasSuffix(e, "_out") || strings.HasSuffix(e, "_in")
+			if by && strings.Contains(e, "jump c") {
+				t.Errorf("%s leads to a container's chains without checking its address: %q", s.name, e)
+			}
+			if !by && strings.HasSuffix(s.typ, "verdict") && !key {
+				t.Errorf("%s has an unexpected verdict: %q", s.name, e)
+			}
+		}
+	}
+
 	// index reports the index of the first rule containing want, or -1.
 	index := func(rules []string, want string) int {
-		for i, r := range rules {
-			if strings.Contains(r, want) {
-				return i
+		return slices.IndexFunc(rules, func(r string) bool { return strings.Contains(r, want) })
+	}
+	out, in := chains(sample().Containers[0])
+	for name, ch := range map[string][]string{"out": out, "in": in} {
+		// Counting rules only count: they must never decide a packet's fate.
+		for _, r := range ch[:len(ch)-1] {
+			if strings.Contains(r, "counter") && (strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop")) {
+				t.Errorf("counting rule has a verdict: %q", r)
 			}
 		}
-		return -1
-	}
-	firstAccept := func(rules []string) int {
-		for i, r := range rules {
-			if strings.HasSuffix(r, " accept") {
-				return i
-			}
+		// A connection refused earlier (its mark set) must be dropped before
+		// the established accept. Only new ones reach the allow-list, and
+		// what it doesn't name is dropped.
+		order := []int{index(ch, "ct mark & "+Denied+" != 0 drop"), index(ch, "ct state established,related accept"),
+			index(ch, "goto link_"+name), index(ch, "ct state != new drop"), index(ch, "counter name")}
+		if !slices.Equal(order[:4], []int{0, 1, 2, 3}) || order[4] != 4 {
+			t.Errorf("%s chain starts in the wrong order (%v): %q", name, order, ch[:5])
 		}
-		return len(rules)
-	}
-	// The out chain pins the source MAC before anything is accepted, so a
-	// spoofed sender can't use even the ARP or ND accepts.
-	if i := index(out, "ether saddr != @"); i < 0 || i >= firstAccept(out) {
-		t.Errorf("out chain does not pin the source MAC (rule %d) before its first accept (rule %d)", i, firstAccept(out))
-	}
-	// The source-address pins must precede the rules that accept an IP packet
-	// by its destination, so a container can't source traffic as a peer. The
-	// destination accepts start the rule (the earlier ND accepts match
-	// "iif . ip6 daddr" and are gated by their own source set instead).
-	firstDstAccept := len(out)
-	for i, r := range out {
-		if strings.HasPrefix(r, "ip daddr") || strings.HasPrefix(r, "ip6 daddr") ||
-			strings.HasPrefix(r, "icmp type echo-request") || strings.HasPrefix(r, "icmpv6 type echo-request") {
-			firstDstAccept = i
-			break
-		}
-	}
-	for _, pin := range []string{"ip saddr != @", "ip6 saddr != @"} {
-		if pi := index(out, pin); pi < 0 || pi > firstDstAccept {
-			t.Errorf("out chain's %q pin (rule %d) does not precede the first destination accept (rule %d)", pin, pi, firstDstAccept)
-		}
-	}
-	// Counting rules only count: they must never decide a packet's fate.
-	for _, r := range append(slices.Clone(out[:len(out)-1]), in[:len(in)-1]...) {
-		if strings.Contains(r, "counter") && (strings.HasSuffix(r, " accept") || strings.HasSuffix(r, " drop")) {
-			t.Errorf("counting rule has a verdict: %q", r)
-		}
-	}
-	// A connection refused earlier (its mark set) must be dropped before the
-	// established/related accept, in both directions.
-	for _, name := range []string{"out", "in"} {
-		ch := out
-		if name == "in" {
-			ch = in
-		}
-		mark := index(ch, "ct mark & "+Denied+" != 0 drop")
-		est := index(ch, "ct state established,related accept")
-		if mark < 0 || est < 0 || mark > est {
-			t.Errorf("%s chain: refused-mark drop (rule %d) must precede the established accept (rule %d)", name, mark, est)
+		if !strings.HasSuffix(ch[len(ch)-1], " drop") {
+			t.Errorf("%s chain doesn't end in a drop: %q", name, ch[len(ch)-1])
 		}
 	}
 }

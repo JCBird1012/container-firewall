@@ -226,7 +226,7 @@ no_ "t2, on $TWO with no rule, -> $EXT" pings $T2 "$EXT"
 yes_ "m2, on both, -> b:5432 over $NET" tcp $M2 "$(ip4 $B)" 5432
 yes_ "m2 -> t:80 over $TWO" tcp $M2 "$(ipon $T $TWO)" 80
 no_ "t2 -> t:80 (no rule)" tcp $T2 "$(ipon $T $TWO)" 80
-yes_ "both of m2's veths jump to its chains, none is dropped" sh -c "[ \"\$(nft list map bridge cfw out_by_port | grep -o '$(key $M2)_out' | wc -l)\" = 2 ]"
+yes_ "both of m2's veths jump to its chains, none is dropped" sh -c "[ \"\$(nft list map bridge cfw out_by_ip4 | grep -o '$(key $M2)_out' | wc -l)\" = 2 ]"
 no_ "$TWO's bridge is in the open set" sh -c "nft list set bridge cfw open_bridges | grep -q br-$(docker network inspect -f '{{.Id}}' $TWO | cut -c1-12)"
 
 say "a compose service counts only on a container Compose named"
@@ -591,7 +591,7 @@ docker rm -f sp >/dev/null
 
 say "a restarted container gets new rules, and a peer's new IP is picked up"
 OLDKEY=$(key $B) OLDIP=$(ip4 $B)
-OLDPORT=$(nft -j list map bridge cfw out_by_port | jq -r '.nftables[].map.elem? // empty | .[] | select(.[1].jump.target == "'"${OLDKEY}_out"'") | .[0]' | head -1)
+OLDPORT=$(nft -j list map bridge cfw out_by_ip4 | jq -r '.nftables[].map.elem? // empty | .[] | select(.[1].jump.target == "'"${OLDKEY}_out"'") | .[0].concat[0]' | head -1)
 docker stop -t 0 $B >/dev/null
 serve squat --ip "$OLDIP"
 docker start $B >/dev/null

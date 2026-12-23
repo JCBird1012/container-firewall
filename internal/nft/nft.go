@@ -122,46 +122,84 @@ type set struct {
 	elems     []string
 }
 
-// sets returns the named sets a container's chains use, in a fixed order. An
-// allow set that would be empty is left out, as is its rule.
+// sets returns the named sets a container's own chains use, in a fixed order.
+// An allow set that would be empty is left out, as is its rule.
 func sets(c Container) []set {
-	k := Key(c.ID)
-	mac := set{name: k + "_mac", typ: "iface_index . ether_addr"}
-	arp := set{name: k + "_arp", typ: "iface_index . ether_addr . ipv4_addr"}
-	ip4 := set{name: k + "_ip4", typ: "iface_index . ipv4_addr"}
-	ip6 := set{name: k + "_ip6", typ: "iface_index . ipv6_addr"}
-	nd := set{name: k + "_nd", typ: "iface_index . ipv6_addr"}
-	ndd := set{name: k + "_ndd", typ: "iface_index . ipv6_addr", interval: true}
-	for _, p := range c.Ports {
-		i := strconv.Itoa(p.Ifindex)
-		m := p.MAC.String()
-		mac.elems = append(mac.elems, i+" . "+m)
-		if p.IPv4.IsValid() {
-			arp.elems = append(arp.elems, i+" . "+m+" . "+p.IPv4.String())
-			ip4.elems = append(ip4.elems, i+" . "+p.IPv4.String())
-		}
-		// Neighbour discovery: as itself, to link-local and multicast
-		// addresses, or on its own subnet. Never routed beyond the bridge.
-		nd.elems = append(nd.elems, i+" . "+LinkLocal(p.MAC).String())
-		ndd.elems = append(ndd.elems, i+" . fe80::/10", i+" . ff02::/16")
-		if p.IPv6.IsValid() {
-			ip6.elems = append(ip6.elems, i+" . "+p.IPv6.String())
-			nd.elems = append(nd.elems, i+" . "+p.IPv6.String())
-			if p.Subnet6.IsValid() {
-				ndd.elems = append(ndd.elems, i+" . "+rules.PrefixRange(p.Subnet6).String())
-			}
-		}
-	}
 	if c.Open {
-		return []set{mac, arp, ip4, nd}
+		return nil
 	}
-	out := []set{mac, arp, ip4, ip6, nd, ndd}
+	var out []set
+	k := Key(c.ID)
 	for _, s := range append(allowSets(k+"_o", c.Out), allowSets(k+"_i", c.In)...) {
 		if len(s.elems) > 0 {
 			out = append(out, s)
 		}
 	}
 	return out
+}
+
+// portSets returns the maps that lead a container's frames to its chains: by
+// port, then by address in one lookup, which only IP packets from its own MAC
+// and address, or to its address, pass. It also returns the sets that pin
+// what a container sends beside those. Every element names a port, so none
+// matches another container's frames.
+func portSets(t Ruleset) []set {
+	out4 := set{name: "out_by_ip4", typ: "iface_index . ether_addr . ipv4_addr : verdict"}
+	out6 := set{name: "out_by_ip6", typ: "iface_index . ether_addr . ipv6_addr : verdict"}
+	outPort := set{name: "out_by_port", typ: "iface_index : verdict"}
+	in4 := set{name: "in_by_ip4", typ: "iface_index . ipv4_addr : verdict"}
+	in6 := set{name: "in_by_ip6", typ: "iface_index . ipv6_addr : verdict"}
+	inPort := set{name: "in_by_port", typ: "iface_index : verdict"}
+	arp := set{name: "arp_from", typ: "iface_index . ether_addr . ether_addr . ipv4_addr"}
+	nd := set{name: "nd_from", typ: "iface_index . ether_addr . ipv6_addr"}
+	ndd := set{name: "nd_to", typ: "iface_index . ipv6_addr", interval: true}
+	mac := set{name: "open_mac", typ: "iface_index . ether_addr"}
+	for _, c := range t.Containers {
+		out, in := " : jump "+Key(c.ID)+"_out", " : jump "+Key(c.ID)+"_in"
+		for _, p := range c.Ports {
+			i := strconv.Itoa(p.Ifindex)
+			from := i + " . " + p.MAC.String()
+			if p.IPv4.IsValid() {
+				ip := " . " + p.IPv4.String()
+				out4.elems = append(out4.elems, from+ip+out)
+				if !c.Open {
+					in4.elems = append(in4.elems, i+ip+in)
+				}
+				arp.elems = append(arp.elems, from+" . "+p.MAC.String()+ip)
+			}
+			ll := " . " + LinkLocal(p.MAC).String()
+			nd.elems = append(nd.elems, from+ll)
+			if p.IPv6.IsValid() {
+				ip := " . " + p.IPv6.String()
+				out6.elems = append(out6.elems, from+ip+out)
+				if !c.Open {
+					in6.elems = append(in6.elems, i+ip+in)
+				}
+				nd.elems = append(nd.elems, from+ip)
+			}
+			if c.Open {
+				out6.elems = append(out6.elems, from+ll+out)
+				outPort.elems = append(outPort.elems, i+" : jump open_out")
+				inPort.elems = append(inPort.elems, i+" : accept")
+				mac.elems = append(mac.elems, from)
+				continue
+			}
+			outPort.elems = append(outPort.elems, i+" : jump filtered_out")
+			inPort.elems = append(inPort.elems, i+" : jump filtered_in")
+			// Neighbour discovery: to link-local and multicast addresses, or
+			// on its own subnet. Never routed beyond the bridge.
+			ndd.elems = append(ndd.elems, i+" . fe80::/10", i+" . ff02::/16")
+			if p.IPv6.IsValid() && p.Subnet6.IsValid() {
+				ndd.elems = append(ndd.elems, i+" . "+rules.PrefixRange(p.Subnet6).String())
+			}
+		}
+	}
+	for _, i := range t.Blocked {
+		drop := strconv.Itoa(i) + " : drop"
+		outPort.elems = append(outPort.elems, drop)
+		inPort.elems = append(inPort.elems, drop)
+	}
+	return []set{outPort, out4, out6, inPort, in4, in6, arp, nd, ndd, mac}
 }
 
 // allowSets returns the sets that hold an allow-list, named prefix and a
@@ -260,54 +298,93 @@ func strs(rs []rules.Range, suffix string) []string {
 	return out
 }
 
-// chains returns a container's two chains (docs/how-it-works.md).
+// chains returns a container's two chains (docs/how-it-works.md). They only
+// see IP packets from or to its own addresses, which portSets' maps check. An
+// open container has no in chain.
 func chains(c Container) (out, in []string) {
-	k := Key(c.ID)
 	if c.Open {
 		return []string{
-			"iif . ether saddr != @" + k + "_mac drop",
-			"ether type arp iif . arp saddr ether . arp saddr ip != @" + k + "_arp drop",
-			"icmpv6 type nd-neighbor-advert iif . icmpv6 taddr != @" + k + "_nd drop",
-			"ether type ip iif . ip saddr != @" + k + "_ip4 drop",
-			"ether type ip6 iif . ip6 saddr != @" + k + "_nd drop",
+			"icmpv6 type nd-neighbor-advert iif . ether saddr . icmpv6 taddr != @nd_from drop",
 			"accept",
-		}, []string{"accept"}
+		}, nil
 	}
-	// ARP and neighbour discovery pass without rules, so they are held to
-	// their plain size and can't carry data: ARP to its 28 bytes (46 with
-	// padding), ND to 24 bytes and one 8-byte link-layer address option.
-	out = []string{
-		"ether type != { arp, ip, ip6 } drop",
-		"iif . ether saddr != @" + k + "_mac drop",
-		"ether type arp meta length <= 46 iif . arp saddr ether . arp saddr ip @" + k + "_arp accept",
-		"ether type arp drop",
-		"icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @" + k + "_nd iif . ip6 daddr @" + k + "_ndd accept",
-		"icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ip6 saddr @" + k + "_nd iif . icmpv6 taddr @" + k + "_nd iif . ip6 daddr @" + k + "_ndd accept",
-		"ether type ip iif . ip saddr != @" + k + "_ip4 drop",
-		"ether type ip6 iif . ip6 saddr != @" + k + "_ip6 drop",
+	// Most packets belong to a connection that was let through before, so
+	// that comes first. Conntrack doesn't track neighbour discovery.
+	first := []string{
 		"ct mark & " + Denied + " != 0 drop",
 		"ct state established,related accept",
-		"ct state != new drop",
 	}
-	out = append(append(out, allowRules(c, "out")...), "counter name "+CounterName(c.ID, "out", "")+" drop")
-	in = []string{
-		"ether type != { arp, ip, ip6 } drop",
-		"ether type arp accept",
-		"icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept",
-		// Frames flooded to every port must not reach the wrong container.
-		"ether type ip oif . ip daddr != @" + k + "_ip4 drop",
-		"ether type ip6 oif . ip6 daddr != @" + k + "_ip6 drop",
-		"ct mark & " + Denied + " != 0 drop",
-		"ct state established,related accept",
+	out = append(append(slices.Clone(first),
+		"icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } goto link_out",
 		"ct state != new drop",
-	}
-	in = append(append(in, allowRules(c, "in")...), "ct mark set ct mark | "+Denied+" counter name "+CounterName(c.ID, "in", "")+" drop")
+	), append(allowRules(c, "out"), "counter name "+CounterName(c.ID, "out", "")+" drop")...)
+	in = append(append(slices.Clone(first),
+		"icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } goto link_in",
+		"ct state != new drop",
+	), append(allowRules(c, "in"), "ct mark set ct mark | "+Denied+" counter name "+CounterName(c.ID, "in", "")+" drop")...)
 	return out, in
 }
 
-var baseChains = []struct{ name, hook, dir, match string }{
-	{"from_container", "prerouting", "out", "iif"},
-	{"to_container", "postrouting", "in", "oif"},
+// These match what a container sends from its own MAC and address. The ether
+// type must be spelled out, though nft list doesn't show it: without it, nft
+// checks the type inside a VLAN tag, and a tagged frame would get through.
+const (
+	ownOut4 = "ether type ip iif . ether saddr . ip saddr vmap @out_by_ip4"
+	ownOut6 = "ether type ip6 iif . ether saddr . ip6 saddr vmap @out_by_ip6"
+)
+
+// chain is a chain every table has. hook is empty for one that others jump to.
+type chain struct {
+	name, hook string
+	rules      []string
+}
+
+var baseChains = []chain{
+	{"from_container", "prerouting", []string{
+		"iif vmap @out_by_port",
+		`iifname "veth*" meta ibrname != @open_bridges counter drop`,
+	}},
+	{"to_container", "postrouting", []string{
+		"oif vmap @in_by_port",
+		`oifname "veth*" meta obrname != @open_bridges counter drop`,
+	}},
+	// Frames the host sends into a bridge: routed, such as to a published
+	// port, or its own.
+	{"from_host", "output", []string{
+		"oif @guarded ip saddr @peers4 counter drop",
+		"oif @guarded ip6 saddr @peers6 counter drop",
+	}},
+	// From and to a filtered container. The bridge floods some frames to
+	// every port: those for another container's address must not arrive.
+	{"filtered_out", "", []string{ownOut4, ownOut6, "goto link_out"}},
+	{"filtered_in", "", []string{
+		"ether type ip oif . ip daddr vmap @in_by_ip4",
+		"ether type ip6 oif . ip6 daddr vmap @in_by_ip6",
+		"goto link_in",
+	}},
+	// What a filtered container sends beside IP from its own addresses: only
+	// ARP and neighbour discovery pass. They pass without rules, so they are
+	// held to their plain size and can't carry data: ARP to its 28 bytes (46
+	// with padding), ND to 24 bytes and one 8-byte link-layer address option.
+	{"link_out", "", []string{
+		"ether type arp meta length <= 46 iif . ether saddr . arp saddr ether . arp saddr ip @arp_from accept",
+		"icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 ip6 length <= 32 iif . ether saddr . ip6 saddr @nd_from iif . ip6 daddr @nd_to accept",
+		"icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ether saddr . ip6 saddr @nd_from iif . ether saddr . icmpv6 taddr @nd_from iif . ip6 daddr @nd_to accept",
+		"drop",
+	}},
+	{"link_in", "", []string{
+		"ether type arp accept",
+		"icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept",
+		"drop",
+	}},
+	// From an open container: anything but ARP and IP under another identity.
+	{"open_out", "", []string{
+		ownOut4, ownOut6,
+		"ether type arp iif . ether saddr . arp saddr ether . arp saddr ip @arp_from accept",
+		"ether type { arp, ip, ip6 } drop",
+		"iif . ether saddr != @open_mac drop",
+		"accept",
+	}},
 }
 
 // Ruleset is everything cfw's table holds.
@@ -342,19 +419,6 @@ func ValidIfname(name string) bool {
 	return true
 }
 
-func portMap(t Ruleset, dir string) []string {
-	var els []string
-	for _, c := range t.Containers {
-		for _, p := range c.Ports {
-			els = append(els, fmt.Sprintf("%d : jump %s_%s", p.Ifindex, Key(c.ID), dir))
-		}
-	}
-	for _, i := range t.Blocked {
-		els = append(els, fmt.Sprintf("%d : drop", i))
-	}
-	return els
-}
-
 // peerSets returns the sets from_host checks sources against.
 func peerSets(t Ruleset) []set {
 	var rs []rules.Range
@@ -379,21 +443,19 @@ func peerSets(t Ruleset) []set {
 	}
 }
 
-// fromHost is the chain for frames the host sends into a bridge: routed,
-// such as to a published port, or its own.
-var fromHost = []string{
-	`oif @guarded ip saddr @peers4 counter drop`,
-	`oif @guarded ip6 saddr @peers6 counter drop`,
-}
-
-func openBridges(t Ruleset) []string {
-	var els []string
+func openBridges(t Ruleset) set {
+	s := set{name: "open_bridges", typ: "ifname"}
 	for _, b := range t.Open {
 		if ValidIfname(b) {
-			els = append(els, `"`+b+`"`)
+			s.elems = append(s.elems, `"`+b+`"`)
 		}
 	}
-	return els
+	return s
+}
+
+// baseSets returns the sets and maps every table has.
+func baseSets(t Ruleset) []set {
+	return slices.Concat([]set{openBridges(t)}, peerSets(t), portSets(t))
 }
 
 // Render returns one nft transaction that replaces the whole table. nft
@@ -403,27 +465,19 @@ func Render(t Ruleset) string {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format, a...) }
 	w("add table %s %s\ndelete table %s %s\ntable %s %s {\n", Family, Table, Family, Table, Family, Table)
-	w("\tset open_bridges {\n\t\ttype ifname\n")
-	writeElems(&b, openBridges(t))
-	w("\t}\n")
-	for _, s := range peerSets(t) {
+	for _, s := range baseSets(t) {
 		writeSet(&b, s)
 	}
-	for _, bc := range baseChains {
-		w("\tmap %s_by_port {\n\t\ttype iface_index : verdict\n", bc.dir)
-		writeElems(&b, portMap(t, bc.dir))
+	for _, ch := range baseChains {
+		w("\tchain %s {\n", ch.name)
+		if ch.hook != "" {
+			w("\t\ttype filter hook %s priority %d; policy accept;\n", ch.hook, Priority)
+		}
+		for _, r := range ch.rules {
+			w("\t\t%s\n", r)
+		}
 		w("\t}\n")
 	}
-	for _, bc := range baseChains {
-		w("\tchain %s {\n\t\ttype filter hook %s priority %d; policy accept;\n", bc.name, bc.hook, Priority)
-		w("\t\t%s vmap @%s_by_port\n", bc.match, bc.dir)
-		w("\t\t%sname \"veth*\" meta %cbrname != @open_bridges counter drop\n\t}\n", bc.match, bc.match[0])
-	}
-	w("\tchain from_host {\n\t\ttype filter hook output priority %d; policy accept;\n", Priority)
-	for _, r := range fromHost {
-		w("\t\t%s\n", r)
-	}
-	w("\t}\n")
 	for _, c := range t.Containers {
 		for _, n := range counters(c) {
 			w("\tcounter %s { }\n", n)
@@ -436,6 +490,9 @@ func Render(t Ruleset) string {
 			dir   string
 			rules []string
 		}{{"out", out}, {"in", in}} {
+			if ch.rules == nil {
+				continue
+			}
 			w("\tchain %s_%s {\n", Key(c.ID), ch.dir)
 			for _, r := range ch.rules {
 				w("\t\t%s\n", r)
@@ -448,18 +505,21 @@ func Render(t Ruleset) string {
 }
 
 func writeSet(b *strings.Builder, s set) {
-	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n", s.name, s.typ)
+	kind := "set"
+	if strings.HasSuffix(s.typ, " : verdict") {
+		kind = "map"
+	}
+	fmt.Fprintf(b, "\t%s %s {\n\t\ttype %s\n", kind, s.name, s.typ)
 	if s.interval {
 		b.WriteString("\t\tflags interval\n")
+	} else if len(s.elems) > 0 {
+		// Told the size, the kernel uses a hash table it searches faster.
+		fmt.Fprintf(b, "\t\tsize %d\n", len(s.elems))
 	}
-	writeElems(b, s.elems)
+	if len(s.elems) > 0 {
+		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(s.elems, ",\n\t\t\t     "))
+	}
 	b.WriteString("\t}\n")
-}
-
-func writeElems(b *strings.Builder, els []string) {
-	if len(els) > 0 {
-		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(els, ",\n\t\t\t     "))
-	}
 }
 
 // ErrNoTable means the table doesn't exist.
@@ -542,9 +602,9 @@ type Chain struct {
 // Has reports whether the table has chains for the container with this ID,
 // and whether they leave it open.
 func (st *State) Has(id string) (has, open bool) {
-	c, has := st.Chains[Key(id)+"_in"]
-	_, in := chains(Container{ID: id, Open: true})
-	return has, has && c.Rules == len(in)
+	_, has = st.Chains[Key(id)+"_out"]
+	_, in := st.Chains[Key(id)+"_in"]
+	return has, has && !in
 }
 
 // List reads the table from the kernel. ifnames maps interface names, which
@@ -709,22 +769,21 @@ func canon(v any, ifnames map[string]int) string {
 // fingerprint.
 func Intended(t Ruleset) *State {
 	st := &State{Chains: map[string]Chain{}, Sets: map[string][]string{}}
-	open := openBridges(t)
-	slices.Sort(open)
-	st.Sets["open_bridges"] = append([]string{}, open...)
-	for _, bc := range baseChains {
-		st.Chains[bc.name] = Chain{Hook: bc.hook, Prio: Priority, Policy: "accept", Rules: 2}
-		els := portMap(t, bc.dir)
-		slices.Sort(els)
-		st.Sets[bc.dir+"_by_port"] = append([]string{}, els...)
+	for _, ch := range baseChains {
+		c := Chain{Rules: len(ch.rules)}
+		if ch.hook != "" {
+			c.Hook, c.Prio, c.Policy = ch.hook, Priority, "accept"
+		}
+		st.Chains[ch.name] = c
 	}
-	st.Chains["from_host"] = Chain{Hook: "output", Prio: Priority, Policy: "accept", Rules: len(fromHost)}
-	addSets(st, peerSets(t))
+	addSets(st, baseSets(t))
 	for _, c := range t.Containers {
 		addSets(st, sets(c))
 		out, in := chains(c)
 		st.Chains[Key(c.ID)+"_out"] = Chain{Rules: len(out)}
-		st.Chains[Key(c.ID)+"_in"] = Chain{Rules: len(in)}
+		if in != nil {
+			st.Chains[Key(c.ID)+"_in"] = Chain{Rules: len(in)}
+		}
 	}
 	return st
 }

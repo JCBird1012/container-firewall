@@ -18,8 +18,33 @@ table bridge cfw {
 	map out_by_port {
 		type iface_index : verdict
 	}
+	map out_by_ip4 {
+		type iface_index . ether_addr . ipv4_addr : verdict
+	}
+	map out_by_ip6 {
+		type iface_index . ether_addr . ipv6_addr : verdict
+	}
 	map in_by_port {
 		type iface_index : verdict
+	}
+	map in_by_ip4 {
+		type iface_index . ipv4_addr : verdict
+	}
+	map in_by_ip6 {
+		type iface_index . ipv6_addr : verdict
+	}
+	set arp_from {
+		type iface_index . ether_addr . ether_addr . ipv4_addr
+	}
+	set nd_from {
+		type iface_index . ether_addr . ipv6_addr
+	}
+	set nd_to {
+		type iface_index . ipv6_addr
+		flags interval
+	}
+	set open_mac {
+		type iface_index . ether_addr
 	}
 	chain from_container {
 		type filter hook prerouting priority -150; policy accept;
@@ -35,5 +60,34 @@ table bridge cfw {
 		type filter hook output priority -150; policy accept;
 		oif @guarded ip saddr @peers4 counter drop
 		oif @guarded ip6 saddr @peers6 counter drop
+	}
+	chain filtered_out {
+		ether type ip iif . ether saddr . ip saddr vmap @out_by_ip4
+		ether type ip6 iif . ether saddr . ip6 saddr vmap @out_by_ip6
+		goto link_out
+	}
+	chain filtered_in {
+		ether type ip oif . ip daddr vmap @in_by_ip4
+		ether type ip6 oif . ip6 daddr vmap @in_by_ip6
+		goto link_in
+	}
+	chain link_out {
+		ether type arp meta length <= 46 iif . ether saddr . arp saddr ether . arp saddr ip @arp_from accept
+		icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 ip6 length <= 32 iif . ether saddr . ip6 saddr @nd_from iif . ip6 daddr @nd_to accept
+		icmpv6 type nd-neighbor-advert ip6 hoplimit 255 ip6 length <= 32 iif . ether saddr . ip6 saddr @nd_from iif . ether saddr . icmpv6 taddr @nd_from iif . ip6 daddr @nd_to accept
+		drop
+	}
+	chain link_in {
+		ether type arp accept
+		icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+		drop
+	}
+	chain open_out {
+		ether type ip iif . ether saddr . ip saddr vmap @out_by_ip4
+		ether type ip6 iif . ether saddr . ip6 saddr vmap @out_by_ip6
+		ether type arp iif . ether saddr . arp saddr ether . arp saddr ip @arp_from accept
+		ether type { arp, ip, ip6 } drop
+		iif . ether saddr != @open_mac drop
+		accept
 	}
 }

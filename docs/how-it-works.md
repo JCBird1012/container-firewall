@@ -83,8 +83,12 @@ table bridge cfw {
   set peers4 { type ipv4_addr; flags interval; }  # filtered containers'
   set peers6 { type ipv6_addr; flags interval; }  # addresses
   set guarded { type iface_index }          # filtered containers' veths
-  map out_by_port { type iface_index : verdict }
-  map in_by_port  { type iface_index : verdict }
+  map out_by_port { type iface_index : verdict }  # each container's veths,
+  map in_by_port  { type iface_index : verdict }  # and its addresses there
+  map out_by_ip4  { type iface_index . ether_addr . ipv4_addr : verdict }
+  map out_by_ip6  { type iface_index . ether_addr . ipv6_addr : verdict }
+  map in_by_ip4   { type iface_index . ipv4_addr : verdict }
+  map in_by_ip6   { type iface_index . ipv6_addr : verdict }
 
   chain from_container {
     type filter hook prerouting priority -150; policy accept;
@@ -101,10 +105,20 @@ table bridge cfw {
     oif @guarded ip saddr @peers4 counter drop
     oif @guarded ip6 saddr @peers6 counter drop
   }
+  chain filtered_out {                      # from a filtered container
+    ether type ip  iif . ether saddr . ip saddr  vmap @out_by_ip4
+    ether type ip6 iif . ether saddr . ip6 saddr vmap @out_by_ip6
+    goto link_out                           # its ARP and ND, or drop
+  }
+  chain filtered_in {                       # to a filtered container
+    ether type ip  oif . ip daddr  vmap @in_by_ip4
+    ether type ip6 oif . ip6 daddr vmap @in_by_ip6
+    goto link_in                            # ARP and ND, or drop
+  }
 }
 ```
 
-A veth with no entry in the maps is dropped unless its bridge is in
+A veth with no entry in the `by_port` maps is dropped unless its bridge is in
 `open_bridges`. That is what blocks a new container from its first packet:
 Docker attaches the veth before the container runs, and nothing passes until
 cfw adds the veth to the maps. A veth not yet on a bridge carries nothing
@@ -114,7 +128,7 @@ The maps are keyed by interface index, not name, so a restarted container
 gets a new key and can't inherit old rules. Veths of a filtered container on
 an unfiltered network map to `drop`.
 
-Inbound rules trust the source address, which `c<id>_out` pins to the
+Inbound rules trust the source address, which `filtered_out` pins to the
 sender's own for every frame a container sends. A frame the host routes into
 a bridge, such as one to a published port, carries whatever source its sender
 chose. Containers on a filtered network reach each other through the bridge,
@@ -150,39 +164,46 @@ current rules; otherwise every bridge stays blocked until `cfw run` starts.
 
 ## Per-container chains
 
-For each container on a filtered network, `cfw run` creates chains
-`c<id>_out` and `c<id>_in` with their sets, and points the container's veths
-on filtered networks at them (one veth per network, same chains). cfw finds
-each veth by the MAC Docker gave the container on that network, and takes it
-only if it is on that network's bridge, since the container may change its
-MACs.
+For each container on a filtered network, `cfw run` creates chains `c<id>_out`
+and `c<id>_in` with their allow sets, and enters the container's veths on
+filtered networks, and its addresses there, in the maps (one veth per network,
+same chains). cfw finds each veth by the MAC Docker gave the container on that
+network, and takes it only if it is on that network's bridge, since the
+container may change its MACs.
+
+A frame from a container first goes through `filtered_out`:
+
+1. An IP packet reaches `c<id>_out` only if its port, source MAC and source
+   address are together in a map: one lookup, whatever the number of
+   containers. The rules name the ethertype, so a frame a container can forge
+   with `CAP_NET_RAW` is caught no matter its contents: a VLAN-tagged frame
+   (802.1Q or 802.1ad) carries the tag's ethertype (`0x8100`/`0x88a8`), so
+   neither rule matches, and it is dropped below. (`nft list` leaves the
+   ethertype out, but `nft --debug=netlink list` shows it.)
+2. `link_out` accepts the container's own ARP, at most its plain size, and IPv6
+   neighbour discovery only from its own MAC and addresses, with hop limit 255,
+   at most 32 bytes (one link-layer address option), to link-local, link-local
+   multicast (`ff02::/16`) or on-link destinations. So neither is routed or
+   carries a payload.
+3. It drops everything else.
 
 `c<id>_out`, in order:
 
-1. Drop anything but ARP, IPv4 and IPv6, and frames whose source MAC, IP or
-   ARP sender isn't the container's own on that port. The ethertype check is
-   the first rule and runs before any accept, so a frame a container can forge
-   with `CAP_NET_RAW` is caught no matter its contents: a VLAN-tagged frame
-   (802.1Q or 802.1ad) carries the tag's ethertype (`0x8100`/`0x88a8`), which
-   is none of the three, so it is dropped here; nftables never reads the inner
-   header as if it were IP.
-2. Accept the container's own ARP, at most its plain size. Accept IPv6
-   neighbour discovery only from its own addresses, with hop limit 255, at
-   most 32 bytes (one link-layer address option), to link-local, link-local
-   multicast (`ff02::/16`) or on-link destinations. So neither is routed or
-   carries a payload.
-3. Drop connections marked as refused (below).
-4. Accept `ct state established,related`; drop anything else that isn't
-   `new`.
-5. Count new connections against each line `cfw stats` shows, without a
+1. Drop connections marked as refused (below).
+2. Accept `ct state established,related`. Most packets end here, so little
+   comes before it.
+3. Send neighbour discovery, which conntrack doesn't track, to `link_out`, and
+   drop anything else that isn't `new`.
+4. Count new connections against each line `cfw stats` shows, without a
    verdict, then accept those matching the outbound allow sets.
-6. Count and drop.
+5. Count and drop.
 
-`c<id>_in` is the same without the source checks (it accepts any ARP and any
-neighbour discovery with hop limit 255), plus a drop for IP frames
-not addressed to the container, so frames the bridge floods to every port
-can't reach the wrong container as "established". Its last rule marks the
-connection as refused, then drops it.
+Frames to a container go through `filtered_in` and `c<id>_in` the same way,
+without the source checks: `link_in` accepts any ARP and any neighbour
+discovery with hop limit 255. An IP packet must be addressed to the container,
+so frames the bridge floods to every port can't reach the wrong container as
+"established". The last rule of `c<id>_in` marks the connection as refused,
+then drops it.
 
 Allow sets are per container and per family, and exist only if they hold
 something: addresses and ranges for any protocol, address · protocol · port for
@@ -212,11 +233,11 @@ allow can start at once; the rest are refused and marked again.
 ## Network modes
 
 A container is left alone when every listed network it is on is `partial` and
-no `enforce` line names it. Its chains and sets then only pin its identity:
-frames with another MAC, IP, ARP or neighbour discovery address are dropped,
-since other containers' inbound rules trust the source address, and all else is
-accepted. Its veths on unlisted networks are not blocked, and `from_host`
-doesn't apply to it.
+no `enforce` line names it. Its frames then go through `open_out`, which only
+pins its identity: those with another MAC, IP, ARP or neighbour discovery
+address are dropped, since other containers' inbound rules trust the source
+address, and all else is accepted. Its veths on unlisted networks are not
+blocked, and `from_host` doesn't apply to it.
 
 On a `trusted` network, each container may exchange anything with the addresses
 the others have there, and use `dns`. These are ordinary allow entries, so

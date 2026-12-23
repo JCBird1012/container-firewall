@@ -377,15 +377,14 @@ func lostSince(prev *nft.State, c nft.Container) bool {
 	k := nft.Key(c.ID) + "_"
 	want := nft.Intended(nft.Ruleset{Containers: []nft.Container{c}}).Sets
 	for name, els := range prev.Sets {
-		if !strings.HasPrefix(name, k) {
-			continue
-		}
+		own := strings.HasPrefix(name, k)
 		now, ok := want[name]
-		if !ok && c.Open {
+		if own && !ok && c.Open {
 			continue // an open container's chains don't use it
 		}
 		for _, e := range els {
-			if !slices.Contains(now, e) {
+			// Its addresses are in maps shared with the others.
+			if (own || strings.HasSuffix(e, " : jump "+k+"out")) && !slices.Contains(now, e) {
 				return true
 			}
 		}
