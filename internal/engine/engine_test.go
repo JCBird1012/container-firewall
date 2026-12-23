@@ -50,7 +50,12 @@ func TestNetworks(t *testing.T) {
 			})}
 			go srv.Serve(l)
 			defer srv.Close()
-			ns, err := New(sock).Networks(context.Background())
+			c := New(sock)
+			var ns []Network
+			v, err := c.Version(context.Background())
+			if err == nil {
+				ns, err = c.Networks(context.Background(), v)
+			}
 			if tc.fails {
 				if err == nil {
 					t.Fatalf("got %+v, want an error", ns)

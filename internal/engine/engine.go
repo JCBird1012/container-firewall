@@ -157,16 +157,13 @@ func (c *Client) Inspect(ctx context.Context, id string) (*Container, error) {
 	return &ct, c.get(ctx, "/containers/"+url.PathEscape(id)+"/json", &ct)
 }
 
-// Networks lists all networks.
+// Networks lists all networks of the engine with version v, from Version,
+// which Podman takes long to answer.
 //
 // Podman's Docker-compatible list leaves out the bridge names, and they don't
 // follow Docker's naming, so a guess would leave a filtered bridge open. Its
 // own API has them; without one, this fails rather than guess.
-func (c *Client) Networks(ctx context.Context) ([]Network, error) {
-	v, err := c.Version(ctx)
-	if err != nil {
-		return nil, err
-	}
+func (c *Client) Networks(ctx context.Context, v Version) ([]Network, error) {
 	var ns []Network
 	if !v.Podman() {
 		return ns, c.get(ctx, "/networks", &ns)

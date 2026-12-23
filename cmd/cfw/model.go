@@ -72,10 +72,6 @@ func gather(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[s
 
 // snapshot is one reading for gather.
 func snapshot(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map[string]*ctr) (*world, error) {
-	nets, err := dc.Networks(ctx)
-	if err != nil {
-		return nil, err
-	}
 	v, err := dc.Version(ctx)
 	if err != nil {
 		return nil, err
@@ -85,6 +81,10 @@ func snapshot(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map
 		return nil, fmt.Errorf("the engine at %s isn't %s", sock, engineName)
 	}
 	w := &world{cfg: cfg, podman: v.Podman()}
+	nets, err := dc.Networks(ctx, v)
+	if err != nil {
+		return nil, err
+	}
 	var ids []string
 	if slices.ContainsFunc(nets, func(n engine.Network) bool { return slices.Contains(cfg.Networks, n.Name) }) {
 		if ids, err = dc.Running(ctx, cfg.Networks); err != nil {
@@ -102,7 +102,7 @@ func snapshot(ctx context.Context, dc *engine.Client, cfg rules.Config, prev map
 	// And the networks again after the links: a bridge in the links whose
 	// network was being created is then either listed, or its network is
 	// missing, never hidden by a listing older than the bridge.
-	if nets, err = dc.Networks(ctx); err != nil {
+	if nets, err = dc.Networks(ctx, v); err != nil {
 		return nil, err
 	}
 	fwIndex, drivers := w.classify(nets)

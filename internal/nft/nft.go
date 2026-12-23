@@ -218,9 +218,8 @@ func allowRules(c Container, dir string) []string {
 	var out []string
 	for _, l := range lines {
 		for i, s := range allowSets("", l.Allow) {
-			if len(s.elems) > 0 {
-				out = append(out, fmt.Sprintf(allowMatch[i], field, "{ "+strings.Join(s.elems, ", ")+" }")+
-					" counter name "+CounterName(c.ID, dir, l.Line))
+			for _, m := range inline(i, field, s.elems) {
+				out = append(out, m+" counter name "+CounterName(c.ID, dir, l.Line))
 			}
 		}
 	}
@@ -228,6 +227,27 @@ func allowRules(c Container, dir string) []string {
 		if len(s.elems) > 0 {
 			out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" accept")
 		}
+	}
+	return out
+}
+
+// inline returns the matches that together cover elems, the elements of
+// allowSets' set i, without a named set. Each needs a rule of its own, and a
+// packet fits at most one. An address and port, with one protocol or both, is
+// matched directly: most lines are that, and with an anonymous set for each,
+// a large table takes about twice as long to load and to read back.
+func inline(i int, field string, elems []string) []string {
+	if len(elems) == 0 {
+		return nil
+	}
+	var out []string
+	for _, e := range elems {
+		p := strings.Split(e, " . ")
+		if len(elems) > 2 || len(p) != 3 || strings.ContainsAny(p[0], "-/") {
+			return []string{fmt.Sprintf(allowMatch[i], field, "{ "+strings.Join(elems, ", ")+" }")}
+		}
+		fam, _, _ := strings.Cut(allowMatch[i], " ")
+		out = append(out, fmt.Sprintf("%s %s %s %s dport %s", fam, field, p[0], p[1], p[2]))
 	}
 	return out
 }

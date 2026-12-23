@@ -192,13 +192,14 @@ message a rule needs to start. Container names are resolved through the Docker
 API, never DNS.
 
 Each line `cfw stats` shows (one peer and port) has a named counter,
-`c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
-text, and is counted by rules with the line's own addresses inline, placed
-before the accepts so that they see every new connection. A connection that
-matches overlapping lines counts on each. The drop rules count into
-`c<id>_out_drop` and `c<id>_in_drop`. `cfw stats` reads them from the table
-and finds a line's counter by the same hash. Since every change replaces the
-whole table, the counts start again from zero.
+`c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's text,
+and is counted by rules with the line's own addresses inline (matched directly
+where there are only one or two, which loads faster), placed before the accepts
+so that they see every new connection. A connection that matches overlapping
+lines counts on each. The drop rules count into `c<id>_out_drop` and
+`c<id>_in_drop`. `cfw stats` reads them from the table and finds a line's
+counter by the same hash. Since every change replaces the whole table, the
+counts start again from zero.
 
 **Refused connections:** routed traffic to a published port is confirmed by
 conntrack before the bridge drops it, so a compromised container could

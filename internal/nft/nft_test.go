@@ -301,11 +301,44 @@ func TestCountingOnly(t *testing.T) {
 	}
 	re := regexp.MustCompile(`(?m)^\t(\t.* counter name |counter )c[0-9a-f]{16}_(in|out)_[0-9a-f]{16}( \{ \})?\n`)
 	got := Render(with)
-	if n := len(re.FindAllString(got, -1)); n != 6+11 {
-		t.Fatalf("found %d line counters and counting rules, want 6+11", n)
+	if n := len(re.FindAllString(got, -1)); n != 6+14 {
+		t.Fatalf("found %d line counters and counting rules, want 6+14", n)
 	}
 	if got, want := re.ReplaceAllString(got, ""), Render(without); got != want {
 		t.Errorf("counting changed more than counting:\n%s", got)
+	}
+}
+
+// TestInline checks which lines are matched without a set, and that a line
+// with both protocols still has one rule for each, so it counts a packet once.
+func TestInline(t *testing.T) {
+	for _, tc := range []struct {
+		rule string
+		want []string
+	}{
+		{"10.0.0.2:80/tcp", []string{"ip daddr 10.0.0.2 tcp dport 80"}},
+		{"[2001:db8::2]:53/udp", []string{"ip6 daddr 2001:db8::2 udp dport 53"}},
+		{"10.0.0.2:53", []string{"ip daddr 10.0.0.2 tcp dport 53", "ip daddr 10.0.0.2 udp dport 53"}},
+		{"10.0.0.0/8:80/tcp", []string{"ip daddr . meta l4proto . th dport { 10.0.0.0/8 . tcp . 80 }"}},
+		{"10.0.0.2", []string{"ip daddr { 10.0.0.2 }"}},
+		{"10.0.0.2:icmp", []string{"icmp type echo-request ip daddr { 10.0.0.2 }"}},
+		// A name with several addresses.
+		{"[b]:80/tcp", []string{"ip daddr . meta l4proto . th dport { 10.0.0.3 . tcp . 80, 10.0.0.5 . tcp . 80, 10.0.0.7 . tcp . 80 }",
+			"ip6 daddr fd00::3 tcp dport 80"}},
+	} {
+		es, err := rules.Parse(tc.rule)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.rule, err)
+		}
+		env := rules.Env{Peers: []rules.Peer{{Name: "b", Addrs: []netip.Addr{netip.MustParseAddr("10.0.0.3"),
+			netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("10.0.0.7"), netip.MustParseAddr("fd00::3")}}}}
+		var got []string
+		for i, s := range allowSets("", rules.Resolve(es, env, true)) {
+			got = append(got, inline(i, "daddr", s.elems)...)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tc.rule, got, tc.want)
+		}
 	}
 }
 

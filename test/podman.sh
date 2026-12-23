@@ -189,6 +189,23 @@ if [ "$2" = main ]; then
 	sed -i 's/^enforce .*/enforce [vault]/' /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
 	t open other "http://$(ip4 nginx shared)/" "reverted"
 
+	say "cfw stats counts each connection once on each line it matches"
+	cp /etc/cfw/rules /tmp/good
+	NET4=$(podman network inspect shared | jq -r '.[0].subnets[] | select(.subnet | contains(".")).subnet')
+	printf 'allow [nginx] -> [vault]:81\nallow %s -> [vault]:80/tcp\n' "$NET4" >>/etc/cfw/rules
+	cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
+	V=$(ip4 vault shared) V6=$(ip6 vault shared)
+	for u in "$V" "$V" "$V" "[$V6]" "[$V6]" "$V:81" "$V:81" "[$V6]:81"; do get nginx "http://$u/" >/dev/null; done
+	podman exec nginx sh -c "echo x | nc -u -w 1 $V 81" >/dev/null 2>&1
+	podman exec nginx sh -c "nc -w 1 $V 82 </dev/null" >/dev/null 2>&1
+	cfw stats vault | sed 's/^/    /'
+	count() { cfw stats vault | grep -F -- "$1 " | grep -E " $2 +[0-9]+$" | awk '{print $NF}'; }
+	ok "$(count '[nginx]' 80/tcp)" 5 "IPv4 and IPv6"
+	ok "$(count "$NET4" 80/tcp)" 3 "an overlapping line"
+	ok "$(count '[nginx]' 81)" 4 "TCP and UDP on one line"
+	ok "$([ "$(cfw stats vault | awk '$1 == "dropped" {print $2; exit}')" -gt 0 ] && echo yes)" yes "a refused attempt counts as dropped"
+	cp /tmp/good /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
+
 	say "a bad rules file changes nothing"
 	cp /etc/cfw/rules /tmp/good; echo 'enforce vault' >>/etc/cfw/rules
 	if cfw apply >/dev/null 2>&1; then ok applied refused "apply"; else ok refused refused "apply"; fi
