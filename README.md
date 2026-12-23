@@ -83,7 +83,8 @@ add `network NAME trusted` so it keeps working there.
 
 - [Reference](docs/reference.md): rule syntax, network modes, limitations
 - [Example rules](docs/example.rules)
-- [How it works](docs/how-it-works.md)
+- [How it works](docs/how-it-works.md), and
+  [what it costs](docs/how-it-works.md#performance)
 
 ## Uninstall
 

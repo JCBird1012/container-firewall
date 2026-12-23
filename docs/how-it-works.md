@@ -429,6 +429,44 @@ until `cfw disable`.
 Root runs the binary at every boot, so `cfw enable` refuses one that another
 user could replace, or that is in a home directory.
 
+## Performance
+
+Filtering slows down traffic between containers. These are median results from
+a VM with one virtual CPU (AMD EPYC 7543), running 62 containers on a Podman
+bridge. With cfw enabled, all 62 were filtered.
+
+| Between two containers | Without cfw | With cfw |
+|---|---:|---:|
+| Bulk transfer, IPv4 | 20.7 Gbit/s | 17.6 Gbit/s |
+| Bulk transfer, IPv6 | 20.9 Gbit/s | 16.8 Gbit/s |
+| One-byte round trip, IPv4 | 40 µs | 46 µs |
+| One-byte round trip, IPv6 | 39 µs | 48 µs |
+| New TCP connection, IPv4 | 260 µs | 302 µs |
+
+The core is maxed out in these tests. On a 1 or 10 Gbit/s network you're more
+likely to see slightly higher CPU use than lower speeds. Slower machines, such
+as a Raspberry Pi, haven't been measured.
+
+cfw itself never handles a packet, so all of this is the kernel's work. Roughly
+half is connection tracking, which is how the kernel recognizes replies to a
+connection you allowed. The rest is nftables checking the rules.
+
+Filtering one container costs about as much per packet as filtering all 62.
+Once cfw is on, the kernel tracks connections on every bridge. Even on a
+network left out of the rules, bulk transfers were about 15% slower.
+
+Running `podman run --rm` with a container that exits immediately took about
+0.7 seconds with cfw and 0.5 seconds without it. After `podman restart`
+returned, the first successful connection to another container took about
+1.2 seconds with cfw and 0.08 seconds without it. An app that connects as
+soon as it starts may need to retry.
+
+When nothing changed, `cfw.service` used about 0.4 seconds of CPU time per
+minute. Podman's API service used about another second answering its requests.
+
+The rules for 62 filtered containers take about 54 MB of kernel memory. With
+only one filtered, it's about 1 MB.
+
 ## Tests
 
 - `go test ./...`: rule parsing (malformed input included), zone expansion,
