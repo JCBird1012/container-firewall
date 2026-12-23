@@ -394,10 +394,100 @@ func TestLostSince(t *testing.T) {
 			t.Errorf("out %v: lost = %v, want %v", tc.c.Out.Any, !tc.lost, tc.lost)
 		}
 	}
+	if !lostSince(prev, c()) {
+		t.Errorf("losing its last permission, and so its set, doesn't count as a loss")
+	}
+	open := c()
+	open.Open, open.Out.Any = true, rules.Normalize([]rules.Range{rules.PrefixRange(netip.MustParsePrefix("0.0.0.0/0"))})
+	if lostSince(prev, open) {
+		t.Errorf("a container no longer enforced has lost nothing")
+	}
+	wasOpen := nft.Intended(nft.Ruleset{Containers: []nft.Container{open}})
+	if lostSince(wasOpen, open) {
+		t.Errorf("a container still open has lost nothing")
+	}
+	if !lostSince(wasOpen, c("1.1.1.1")) {
+		t.Errorf("a container that was open and is now enforced has lost permissions")
+	}
+	// As cfw kept them before it left out sets that no rule uses.
+	wasOpen.Sets[nft.Key(open.ID)+"_o4"] = []string{"0.0.0.0-255.255.255.255"}
+	if lostSince(wasOpen, open) {
+		t.Errorf("an open container lost something to an upgrade")
+	}
+	moved := open
+	moved.Ports = []nft.Port{{Ifindex: 11, MAC: mac, IPv4: netip.MustParseAddr("10.0.0.3")}}
+	if !lostSince(wasOpen, moved) {
+		t.Errorf("an open container with another address has lost its old one")
+	}
 	other := c()
 	other.ID = "fedcba9876543210fedcba9876543210"
 	if lostSince(prev, other) {
 		t.Errorf("a container new to the table has lost nothing")
+	}
+}
+
+// TestCutOnce checks that a container coming back with another address costs
+// the same few deletions however many peers could reach it, and that a peer
+// that lost its permission without moving is still cut from each.
+func TestCutOnce(t *testing.T) {
+	dir := t.TempDir()
+	defer func(p string) { conntrackPath = p }(conntrackPath)
+	conntrackPath = filepath.Join(dir, "conntrack")
+	if err := os.WriteFile(conntrackPath, []byte("#!/bin/sh\necho \"$*\" >>"+dir+"/log\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	addr := func(i int) netip.Addr { return netip.AddrFrom4([4]byte{10, 0, 0, byte(i)}) }
+	ctr := func(i, at int, peers ...int) nft.Container {
+		var rs []rules.Range
+		for _, p := range peers {
+			rs = append(rs, rules.AddrRange(addr(p)))
+		}
+		return nft.Container{ID: fmt.Sprintf("%064x", i), Ports: []nft.Port{{Ifindex: at, IPv4: addr(at)}}, In: rules.Allow{Any: rules.Normalize(rs)}}
+	}
+	old, next := map[string]nft.Container{}, map[string]nft.Container{}
+	add := func(m map[string]nft.Container, c nft.Container) { m[c.ID] = c }
+	// 2 and 3 have adjacent addresses, and both restart: 2 moves to 100, and 3
+	// is gone. Everyone could be reached by both, and by 4, which stays.
+	add(old, ctr(2, 2))
+	add(old, ctr(3, 3))
+	add(next, ctr(2, 100))
+	for i := 10; i < 30; i++ {
+		add(old, ctr(i, i, 2, 3, 4))
+		add(next, ctr(i, i, 100, 4))
+	}
+	add(old, ctr(30, 30, 4))
+	add(next, ctr(30, 30)) // 4 may no longer reach it
+
+	left := released(old, next)
+	slices.SortFunc(left, netip.Addr.Compare)
+	if want := []netip.Addr{addr(2), addr(3)}; !slices.Equal(left, want) {
+		t.Fatalf("released %v, want %v", left, want)
+	}
+	r := &runner{pending: map[netip.Addr]bool{}}
+	for id, c := range old {
+		if n, ok := next[id]; ok {
+			r.cutRevoked(c, n, left)
+		}
+	}
+	b, _ := os.ReadFile(dir + "/log")
+	got := strings.Split(strings.TrimSpace(string(b)), "\n")
+	want := []string{
+		"-D -f ipv4 --orig-src 10.0.0.30 --orig-dst 10.0.0.4", "-D -f ipv4 --orig-src 10.0.0.4 --orig-dst 10.0.0.30",
+		"-D -f ipv4 --reply-src 10.0.0.30 --reply-dst 10.0.0.4", "-D -f ipv4 --reply-src 10.0.0.4 --reply-dst 10.0.0.30",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("deletions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSaw(t *testing.T) {
+	for _, tc := range []struct {
+		seen, gen uint32
+		want      bool
+	}{{0, 0, false}, {0, 5, false}, {5, 5, true}, {5, 4, true}, {5, 6, false}, {2, 1<<32 - 1, true}, {1<<32 - 1, 2, false}} {
+		if got := (&runner{seen: tc.seen}).saw(tc.gen); got != tc.want {
+			t.Errorf("seen %d: saw(%d) = %v, want %v", tc.seen, tc.gen, got, tc.want)
+		}
 	}
 }
 

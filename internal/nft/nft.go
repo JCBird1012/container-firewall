@@ -122,7 +122,8 @@ type set struct {
 	elems     []string
 }
 
-// sets returns a container's named sets in a fixed order.
+// sets returns the named sets a container's chains use, in a fixed order. An
+// allow set that would be empty is left out, as is its rule.
 func sets(c Container) []set {
 	k := Key(c.ID)
 	mac := set{name: k + "_mac", typ: "iface_index . ether_addr"}
@@ -151,9 +152,16 @@ func sets(c Container) []set {
 			}
 		}
 	}
+	if c.Open {
+		return []set{mac, arp, ip4, nd}
+	}
 	out := []set{mac, arp, ip4, ip6, nd, ndd}
-	out = append(out, allowSets(k+"_o", c.Out)...)
-	return append(out, allowSets(k+"_i", c.In)...)
+	for _, s := range append(allowSets(k+"_o", c.Out), allowSets(k+"_i", c.In)...) {
+		if len(s.elems) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // allowSets returns the sets that hold an allow-list, named prefix and a
@@ -217,7 +225,9 @@ func allowRules(c Container, dir string) []string {
 		}
 	}
 	for i, s := range allowSets(Key(c.ID)+"_"+dir[:1], a) {
-		out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" accept")
+		if len(s.elems) > 0 {
+			out = append(out, fmt.Sprintf(allowMatch[i], field, "@"+s.name)+" accept")
+		}
 	}
 	return out
 }
@@ -507,6 +517,14 @@ type Chain struct {
 	Prio   int
 	Policy string
 	Rules  int
+}
+
+// Has reports whether the table has chains for the container with this ID,
+// and whether they leave it open.
+func (st *State) Has(id string) (has, open bool) {
+	c, has := st.Chains[Key(id)+"_in"]
+	_, in := chains(Container{ID: id, Open: true})
+	return has, has && c.Rules == len(in)
 }
 
 // List reads the table from the kernel. ifnames maps interface names, which

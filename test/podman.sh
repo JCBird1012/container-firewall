@@ -194,6 +194,23 @@ if [ "$2" = main ]; then
 	if cfw apply >/dev/null 2>&1; then ok applied refused "apply"; else ok refused refused "apply"; fi
 	cp /tmp/good /etc/cfw/rules
 
+	say "changes by others are undone, right after cfw's own too"
+	sed -i 's/^enforce .*/enforce [vault], [nginx]/' /etc/cfw/rules; cfw apply >/tmp/apply 2>&1
+	nft insert rule bridge cfw from_container accept
+	sleep 4
+	ok "$(nft list chain bridge cfw from_container | grep -c '^[[:space:]]*accept$')" 0 "added rules left"
+	t blocked other "http://$(ip4 vault shared)/" "still filtered"
+	cp /tmp/good /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
+
+	say "a container that becomes enforced while cfw.service is down"
+	sed -i 's/^enforce .*/enforce [vault], [guarded]/' /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
+	conntrack -D -p tcp --dport 81 >/dev/null 2>&1; podman exec -d other sh -c "sleep 300 | nc $(ip4 nginx shared) 81"; sleep 1
+	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 1 "control: a connection is held open"
+	systemctl stop cfw.service; podman rename nginx guarded; systemctl start cfw.service; sleep 4
+	ok "$(conntrack -L 2>/dev/null | grep -c 'ESTABLISHED.*dport=81 ')" 0 "its open connection was cut"
+	podman rename guarded nginx
+	cp /tmp/good /etc/cfw/rules; cfw apply >/tmp/apply 2>&1; ok $? 0 "cfw apply"
+
 	say "refresh, after an upgrade"
 	U=/etc/systemd/system H=/etc/containers/cfw/hooks.d/cfw.json
 	frag() { systemctl show -P FragmentPath "$1"; }
@@ -226,6 +243,12 @@ if [ "$2" = main ]; then
 	run late --network shared
 	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table"
 	t blocked late "http://$(ip4 vault shared)/" "late -> vault, with cfw.service stopped"
+	h=$(nft -a list table bridge cfw)
+	podman run --rm --network none $I true
+	ok "$([ "$h" = "$(nft -a list table bridge cfw)" ] && echo same)" same "an intact table is left as it is"
+	nft flush chain bridge cfw to_container
+	podman run --rm --network none $I true
+	ok "$(nft list chain bridge cfw to_container | grep -c 'vmap\|drop')" 2 "the hook repaired a damaged table: rules"
 	nft delete table bridge cfw
 	podman run --rm --uidmap 0:100000:65536 --network shared $I true
 	ok "$(nft list tables | grep -c 'bridge cfw')" 1 "the hook loaded the table, container with a user namespace"

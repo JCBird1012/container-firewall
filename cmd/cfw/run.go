@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -45,6 +46,7 @@ type runner struct {
 	strays  map[int]time.Time        // filtered-bridge ports with no container: first seen
 	ctrs    map[string]*ctr          // containers as last read, by ID
 	lastFix time.Time
+	seen    uint32 // nftables generation the table was last found right at or after, or 0
 }
 
 func cmdRun() error {
@@ -108,8 +110,15 @@ func cmdRun() error {
 		}
 	}
 	nftChanged := make(chan struct{}, 1)
+	var nftGen atomic.Uint32 // of the last change to the table
+	var nftLost atomic.Bool  // changes may have gone unnoticed
 	go func() {
-		err := netlink.WatchNftables(nft.Table, func() {
+		err := netlink.WatchNftables(nft.Table, func(gen uint32) {
+			if gen == 0 {
+				nftLost.Store(true)
+			} else {
+				nftGen.Store(gen)
+			}
 			select {
 			case nftChanged <- struct{}{}:
 			default:
@@ -183,6 +192,9 @@ func cmdRun() error {
 				retry.Reset(retryAfter)
 			}
 		case <-nftChanged:
+			if !nftLost.Swap(false) && r.saw(nftGen.Load()) {
+				continue // most often cfw's own change
+			}
 			if wait := restoreGap - time.Since(r.lastFix); wait > 0 {
 				recheck = time.After(wait)
 				continue
@@ -325,13 +337,15 @@ func (r *runner) reconcile() (retry bool) {
 		}
 	}
 	r.known = known
+	// Once for each address, not for each peer that could reach it: a
+	// restarted container usually comes back with another one.
+	left := released(r.applied, next)
+	for _, a := range left {
+		r.cut(a)
+	}
 	for id, old := range r.applied {
 		if c, ok := next[id]; ok {
-			r.cutRevoked(old, c)
-		} else {
-			for _, a := range portAddrs(old) {
-				r.cut(a)
-			}
+			r.cutRevoked(old, c, left)
 		}
 	}
 	for _, c := range next {
@@ -351,17 +365,27 @@ func (r *runner) reconcile() (retry bool) {
 	return retry || r.busy()
 }
 
-// lostSince reports whether c's sets in the table prev lack anything they
-// held there. An element is a whole range, so a range merely widened counts
-// as lost too, which only cuts more than needed.
+// lostSince reports whether c may do less than in the table prev: it was
+// open and no longer is, or its sets lack anything they held there. An
+// element is a whole range, so a range merely widened counts as lost too,
+// which only cuts more than needed.
 func lostSince(prev *nft.State, c nft.Container) bool {
+	has, open := prev.Has(c.ID)
+	if !has || open && !c.Open {
+		return has
+	}
 	k := nft.Key(c.ID) + "_"
-	for name, els := range nft.Intended(nft.Ruleset{Containers: []nft.Container{c}}).Sets {
+	want := nft.Intended(nft.Ruleset{Containers: []nft.Container{c}}).Sets
+	for name, els := range prev.Sets {
 		if !strings.HasPrefix(name, k) {
 			continue
 		}
-		for _, e := range prev.Sets[name] {
-			if !slices.Contains(els, e) {
+		now, ok := want[name]
+		if !ok && c.Open {
+			continue // an open container's chains don't use it
+		}
+		for _, e := range els {
+			if !slices.Contains(now, e) {
 				return true
 			}
 		}
@@ -372,18 +396,36 @@ func lostSince(prev *nft.State, c nft.Container) bool {
 // apply loads text and confirms the kernel holds what was intended. loaded
 // reports whether the table was replaced, even if the check then failed.
 func (r *runner) apply(text string, rs nft.Ruleset) (loaded bool, err error) {
-	r.ok = false
+	r.ok, r.seen = false, 0
 	r.lastFix = time.Now()
 	if err := nft.Apply(text); err != nil {
 		return false, err
 	}
 	r.text, r.rs = text, rs
+	gen := generation()
 	st, err := verify(rs)
 	if err != nil {
 		return true, err
 	}
-	r.fp, r.ok = st.Rules, true
+	r.fp, r.ok, r.seen = st.Rules, true, gen
 	return true, nil
+}
+
+// generation returns the current nftables generation, to read before the
+// table: whatever is read then includes every change up to it. It returns 0
+// if it can't be read, so no change counts as seen.
+func generation() uint32 {
+	gen, err := netlink.NftGeneration()
+	if err != nil {
+		logf("warning: %v", err)
+	}
+	return gen
+}
+
+// saw reports whether the table was found right after the change with this
+// generation, so there is no need to read it again. Generations wrap around.
+func (r *runner) saw(gen uint32) bool {
+	return r.seen != 0 && int32(r.seen-gen) >= 0
 }
 
 // check repairs the table if anything but cfw changed it.
@@ -393,6 +435,7 @@ func (r *runner) check() {
 		logf("error: %v", err)
 		return
 	}
+	gen := generation()
 	st, err := nft.List(ifnames(links))
 	why := ""
 	switch {
@@ -422,6 +465,9 @@ func (r *runner) check() {
 		}
 	}
 	if why == "" {
+		if r.ok {
+			r.seen = gen
+		}
 		return
 	}
 	logf("warning: table changed outside cfw (%s); restoring it", why)

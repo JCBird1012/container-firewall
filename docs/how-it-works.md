@@ -60,7 +60,9 @@ system's `nft` and `conntrack` tools.
 Because `cfw init` runs before every Docker start, at boot or on socket
 activation, Docker never runs without the table. It has its own 60-second
 timeout and leaves an intact table untouched, so containers keep their rules
-when Docker restarts. Nothing removes the table except `cfw disable`.
+when Docker restarts. It asks the kernel for the base chains and sets alone,
+since Podman's hook runs it before every container. Nothing removes the table
+except `cfw disable`.
 
 The other commands are `cfw check [FILE]` (read-only review),
 `cfw diff [FILE]` (what `cfw apply` would change), `cfw stats [NAME]`
@@ -182,11 +184,12 @@ not addressed to the container, so frames the bridge floods to every port
 can't reach the wrong container as "established". Its last rule marks the
 connection as refused, then drops it.
 
-Allow sets are per container and per family: addresses and ranges for any
-protocol, address · protocol · port for port rules, and addresses for
-`:icmp`, which accept only echo requests: an ICMP error about a connection
-passes as `related` to it, so a ping is the only ICMP message a rule needs to
-start. Container names are resolved through the Docker API, never DNS.
+Allow sets are per container and per family, and exist only if they hold
+something: addresses and ranges for any protocol, address · protocol · port for
+port rules, and addresses for `:icmp`, which accept only echo requests: an ICMP
+error about a connection passes as `related` to it, so a ping is the only ICMP
+message a rule needs to start. Container names are resolved through the Docker
+API, never DNS.
 
 Each line `cfw stats` shows (one peer and port) has a named counter,
 `c<id>_out_<hash>` or `c<id>_in_<hash>`, where the hash is of the line's
@@ -208,11 +211,11 @@ allow can start at once; the rest are refused and marked again.
 ## Network modes
 
 A container is left alone when every listed network it is on is `partial` and
-no `enforce` line names it. Its chains then only pin its identity: frames with
-another MAC, IP, ARP or neighbour discovery address are dropped, since other
-containers' inbound rules trust the source address, and all else is accepted.
-Its veths on unlisted networks are not blocked, and `from_host` doesn't apply
-to it.
+no `enforce` line names it. Its chains and sets then only pin its identity:
+frames with another MAC, IP, ARP or neighbour discovery address are dropped,
+since other containers' inbound rules trust the source address, and all else is
+accepted. Its veths on unlisted networks are not blocked, and `from_host`
+doesn't apply to it.
 
 On a `trusted` network, each container may exchange anything with the addresses
 the others have there, and use `dns`. These are ordinary allow entries, so
@@ -285,20 +288,23 @@ A single goroutine handles events one at a time:
    addresses are deleted with `conntrack -D`, so a dead container's
    `established` entry can't reach a new one that reuses the IP. If that
    fails, the container stays blocked and it is retried.
-6. Once the new table is in place, connections that lost their permission
-   are cut. If only single peer addresses were removed, only the connections
-   between the container and those addresses are cut; for anything wider,
-   all the container's connections are, and allowed ones reconnect. A
-   container that is gone has all its connections cut. If a cut fails, it is
-   retried on every reconcile; until then the connection survives,
-   and `cfw apply` keeps waiting (up to 30 s).
-7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If
-   the table changes or disappears outside cfw, it restores it within a
-   second (repairs are at most one per second), and the 30-second reconcile
-   checks it too. Connections may have started while the table was gone or
+6. Once the new table is in place, connections that lost their permission are
+   cut. An address that a container no longer has, because it is gone or came
+   back with another, has all its connections cut. If only single peer
+   addresses were removed otherwise, only the connections between the container
+   and those addresses are cut; for anything wider, all the container's
+   connections are, and allowed ones reconnect. If a cut fails, it is retried
+   on every reconcile; until then the connection survives, and `cfw apply`
+   keeps waiting (up to 30 s).
+7. It subscribes to nftables change notifications (`NFNLGRP_NFTABLES`). If the
+   table changes or disappears outside cfw, it restores it within a second
+   (repairs are at most one per second), and the 30-second reconcile checks it
+   too. Each change has a generation number: one no newer than the number read
+   before cfw last read the table and found it right, such as cfw's own, needs
+   no other look. Connections may have started while the table was gone or
    changed, and would pass as established, so after a repair it cuts every
-   container's connections, and allowed ones reconnect. It does the same if
-   it starts and finds no table.
+   container's connections, and allowed ones reconnect. It does the same if it
+   starts and finds no table.
 
 `nft` is called by absolute path with the ruleset on stdin. The ruleset holds
 only values already parsed into typed form (addresses, prefixes, integers,
@@ -329,13 +335,13 @@ systemd's other sandboxing options.
 - When `cfw run` starts, it uses the active rules, and logs a note if the files
   differ from them.
 - Its first apply compares each container's sets with the table it started
-  with. A container whose sets lost anything (a peer renamed or
-  readdressed while `cfw run` was down) has all its connections cut, and
-  allowed ones reconnect. `cfw run` deletes `/var/lib/cfw/applied` before
-  every change to the table and writes it back once the cuts it needs are
-  done. If it is missing or names other rules at start (an earlier `cfw run`
-  or `cfw enable` stopped before its cuts were done), every container's
-  connections are cut, as `cfw enable` does.
+  with. A container whose sets lost anything (a peer renamed or readdressed
+  while `cfw run` was down), or that was left alone and is now enforced, has
+  all its connections cut, and allowed ones reconnect. `cfw run` deletes
+  `/var/lib/cfw/applied` before every change to the table and writes it back
+  once the cuts it needs are done. If it is missing or names other rules at
+  start (an earlier `cfw run` or `cfw enable` stopped before its cuts were
+  done), every container's connections are cut, as `cfw enable` does.
 
 ## Enabling and disabling
 

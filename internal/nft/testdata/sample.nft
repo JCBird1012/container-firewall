@@ -139,14 +139,6 @@ table bridge cfw {
 		flags interval
 		elements = { 10.20.0.0/16 }
 	}
-	set c0123456789abcdef_o6i {
-		type ipv6_addr
-		flags interval
-	}
-	set c0123456789abcdef_i4 {
-		type ipv4_addr
-		flags interval
-	}
 	set c0123456789abcdef_i4p {
 		type ipv4_addr . inet_proto . inet_service
 		flags interval
@@ -155,10 +147,6 @@ table bridge cfw {
 			     10.201.250.3 . tcp . 8080,
 			     10.0.2.15 . udp . 80,
 			     10.201.250.1 . udp . 80 }
-	}
-	set c0123456789abcdef_i6 {
-		type ipv6_addr
-		flags interval
 	}
 	set c0123456789abcdef_i6p {
 		type ipv6_addr . inet_proto . inet_service
@@ -206,7 +194,6 @@ table bridge cfw {
 		ip6 daddr @c0123456789abcdef_o6 accept
 		ip6 daddr . meta l4proto . th dport @c0123456789abcdef_o6p accept
 		icmp type echo-request ip daddr @c0123456789abcdef_o4i accept
-		icmpv6 type echo-request ip6 daddr @c0123456789abcdef_o6i accept
 		counter name c0123456789abcdef_out_drop drop
 	}
 	chain c0123456789abcdef_in {
@@ -222,9 +209,7 @@ table bridge cfw {
 		ip6 saddr . meta l4proto . th dport { fd00:250::3 . tcp . 8080 } counter name c0123456789abcdef_in_4517d11d8461875a
 		icmp type echo-request ip saddr { 10.0.0.0-10.0.2.14, 10.0.2.16-10.201.250.0, 10.201.250.2-10.255.255.255, 172.16.0.0/12, 192.168.0.0/16 } counter name c0123456789abcdef_in_54a8bee6efb6b1a9
 		icmpv6 type echo-request ip6 saddr { fc00::-fd00:250::, fd00:250::2-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff } counter name c0123456789abcdef_in_54a8bee6efb6b1a9
-		ip saddr @c0123456789abcdef_i4 accept
 		ip saddr . meta l4proto . th dport @c0123456789abcdef_i4p accept
-		ip6 saddr @c0123456789abcdef_i6 accept
 		ip6 saddr . meta l4proto . th dport @c0123456789abcdef_i6p accept
 		icmp type echo-request ip saddr @c0123456789abcdef_i4i accept
 		icmpv6 type echo-request ip6 saddr @c0123456789abcdef_i6i accept
@@ -257,54 +242,6 @@ table bridge cfw {
 		elements = { 13 . fe80::/10,
 			     13 . ff02::/16 }
 	}
-	set cfedcba9876543210_o4 {
-		type ipv4_addr
-		flags interval
-	}
-	set cfedcba9876543210_o4p {
-		type ipv4_addr . inet_proto . inet_service
-		flags interval
-	}
-	set cfedcba9876543210_o6 {
-		type ipv6_addr
-		flags interval
-	}
-	set cfedcba9876543210_o6p {
-		type ipv6_addr . inet_proto . inet_service
-		flags interval
-	}
-	set cfedcba9876543210_o4i {
-		type ipv4_addr
-		flags interval
-	}
-	set cfedcba9876543210_o6i {
-		type ipv6_addr
-		flags interval
-	}
-	set cfedcba9876543210_i4 {
-		type ipv4_addr
-		flags interval
-	}
-	set cfedcba9876543210_i4p {
-		type ipv4_addr . inet_proto . inet_service
-		flags interval
-	}
-	set cfedcba9876543210_i6 {
-		type ipv6_addr
-		flags interval
-	}
-	set cfedcba9876543210_i6p {
-		type ipv6_addr . inet_proto . inet_service
-		flags interval
-	}
-	set cfedcba9876543210_i4i {
-		type ipv4_addr
-		flags interval
-	}
-	set cfedcba9876543210_i6i {
-		type ipv6_addr
-		flags interval
-	}
 	chain cfedcba9876543210_out {
 		ether type != { arp, ip, ip6 } drop
 		iif . ether saddr != @cfedcba9876543210_mac drop
@@ -317,12 +254,6 @@ table bridge cfw {
 		ct mark & 0x40000000 != 0 drop
 		ct state established,related accept
 		ct state != new drop
-		ip daddr @cfedcba9876543210_o4 accept
-		ip daddr . meta l4proto . th dport @cfedcba9876543210_o4p accept
-		ip6 daddr @cfedcba9876543210_o6 accept
-		ip6 daddr . meta l4proto . th dport @cfedcba9876543210_o6p accept
-		icmp type echo-request ip daddr @cfedcba9876543210_o4i accept
-		icmpv6 type echo-request ip6 daddr @cfedcba9876543210_o6i accept
 		counter name cfedcba9876543210_out_drop drop
 	}
 	chain cfedcba9876543210_in {
@@ -334,12 +265,6 @@ table bridge cfw {
 		ct mark & 0x40000000 != 0 drop
 		ct state established,related accept
 		ct state != new drop
-		ip saddr @cfedcba9876543210_i4 accept
-		ip saddr . meta l4proto . th dport @cfedcba9876543210_i4p accept
-		ip6 saddr @cfedcba9876543210_i6 accept
-		ip6 saddr . meta l4proto . th dport @cfedcba9876543210_i6p accept
-		icmp type echo-request ip saddr @cfedcba9876543210_i4i accept
-		icmpv6 type echo-request ip6 saddr @cfedcba9876543210_i6i accept
 		ct mark set ct mark | 0x40000000 counter name cfedcba9876543210_in_drop drop
 	}
 	set c0011223344556677_mac {
@@ -354,72 +279,10 @@ table bridge cfw {
 		type iface_index . ipv4_addr
 		elements = { 15 . 10.201.250.10 }
 	}
-	set c0011223344556677_ip6 {
-		type iface_index . ipv6_addr
-		elements = { 15 . fd00:250::a }
-	}
 	set c0011223344556677_nd {
 		type iface_index . ipv6_addr
 		elements = { 15 . fe80::42:aff:fec9:fb02,
 			     15 . fd00:250::a }
-	}
-	set c0011223344556677_ndd {
-		type iface_index . ipv6_addr
-		flags interval
-		elements = { 15 . fe80::/10,
-			     15 . ff02::/16 }
-	}
-	set c0011223344556677_o4 {
-		type ipv4_addr
-		flags interval
-		elements = { 0.0.0.0/0 }
-	}
-	set c0011223344556677_o4p {
-		type ipv4_addr . inet_proto . inet_service
-		flags interval
-	}
-	set c0011223344556677_o6 {
-		type ipv6_addr
-		flags interval
-		elements = { ::/0 }
-	}
-	set c0011223344556677_o6p {
-		type ipv6_addr . inet_proto . inet_service
-		flags interval
-	}
-	set c0011223344556677_o4i {
-		type ipv4_addr
-		flags interval
-	}
-	set c0011223344556677_o6i {
-		type ipv6_addr
-		flags interval
-	}
-	set c0011223344556677_i4 {
-		type ipv4_addr
-		flags interval
-		elements = { 0.0.0.0/0 }
-	}
-	set c0011223344556677_i4p {
-		type ipv4_addr . inet_proto . inet_service
-		flags interval
-	}
-	set c0011223344556677_i6 {
-		type ipv6_addr
-		flags interval
-		elements = { ::/0 }
-	}
-	set c0011223344556677_i6p {
-		type ipv6_addr . inet_proto . inet_service
-		flags interval
-	}
-	set c0011223344556677_i4i {
-		type ipv4_addr
-		flags interval
-	}
-	set c0011223344556677_i6i {
-		type ipv6_addr
-		flags interval
 	}
 	chain c0011223344556677_out {
 		iif . ether saddr != @c0011223344556677_mac drop

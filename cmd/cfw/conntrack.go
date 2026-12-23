@@ -92,13 +92,33 @@ func portAddrs(c nft.Container) []netip.Addr {
 	return out
 }
 
-// cutRevoked deletes connections that old allowed and new doesn't. Where a
+// released returns the addresses that containers in old no longer have in
+// next, each once.
+func released(old, next map[string]nft.Container) []netip.Addr {
+	var out []netip.Addr
+	for id, c := range old {
+		now := portAddrs(next[id])
+		for _, a := range portAddrs(c) {
+			if !slices.Contains(now, a) && !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// cutRevoked deletes connections that old allowed and new doesn't, except
+// those with the addresses in done, whose connections were all cut. Where a
 // single peer address was removed only that pair is cut; for anything wider,
 // or if that fails, all of the container's connections are cut, and allowed
 // ones reconnect.
-func (r *runner) cutRevoked(old, new nft.Container) {
+func (r *runner) cutRevoked(old, new nft.Container, done []netip.Addr) {
 	lost := rules.Normalize(append(rules.Removed(old.Out, new.Out), rules.Removed(old.In, new.In)...))
-	if len(lost) == 0 {
+	var cut []rules.Range
+	for _, a := range done {
+		cut = append(cut, rules.AddrRange(a))
+	}
+	if lost = rules.Subtract(lost, cut); len(lost) == 0 {
 		return
 	}
 	own := portAddrs(new)

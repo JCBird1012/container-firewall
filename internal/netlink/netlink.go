@@ -32,7 +32,10 @@ const (
 	nfnlSubsysNftables = 10
 	nfnlgrpNftables    = 7
 	nfprotoBridge      = 7
-	nftMsgNewgen       = 16
+	nftMsgGetChain     = 4
+	nftMsgGetSet       = 10
+	nftMsgNewGen       = 15
+	nftMsgGetGen       = 16
 
 	solNetlink   = 270 // not in package syscall
 	nlmFDumpIntr = 0x10
@@ -84,9 +87,9 @@ func parseAttrs(b []byte) []attr {
 
 func i32(v int32) []byte { return ne.AppendUint32(nil, uint32(v)) }
 
-// request sends one rtnetlink request and returns the payloads of the replies.
-func request(typ, flags uint16, body []byte) ([][]byte, error) {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+// request sends one netlink request and returns the payloads of the replies.
+func request(proto int, typ, flags uint16, body []byte) ([][]byte, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return nil, os.NewSyscallError("socket", err)
 	}
@@ -150,9 +153,9 @@ func Links(nsid int) ([]Link, error) {
 	if nsid >= 0 {
 		body = appendAttr(body, iflaTargetNsid, i32(int32(nsid)))
 	}
-	msgs, err := request(syscall.RTM_GETLINK, syscall.NLM_F_DUMP, body)
+	msgs, err := request(syscall.NETLINK_ROUTE, syscall.RTM_GETLINK, syscall.NLM_F_DUMP, body)
 	for try := 0; errors.Is(err, errDumpIntr) && try < 5; try++ {
-		msgs, err = request(syscall.RTM_GETLINK, syscall.NLM_F_DUMP, body)
+		msgs, err = request(syscall.NETLINK_ROUTE, syscall.RTM_GETLINK, syscall.NLM_F_DUMP, body)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list links: %w", err)
@@ -208,7 +211,7 @@ func cstr(b []byte) string {
 func NsidOfPid(pid int) (int, error) {
 	get := func() (int, error) {
 		body := appendAttr(make([]byte, 4), netnsaPid, ne.AppendUint32(nil, uint32(pid)))
-		msgs, err := request(rtmGetNsid, 0, body)
+		msgs, err := request(syscall.NETLINK_ROUTE, rtmGetNsid, 0, body)
 		if err != nil {
 			return -1, err
 		}
@@ -225,7 +228,7 @@ func NsidOfPid(pid int) (int, error) {
 	if err == nil && id < 0 {
 		body := appendAttr(make([]byte, 4), netnsaPid, ne.AppendUint32(nil, uint32(pid)))
 		body = appendAttr(body, netnsaNsid, i32(-1))
-		if _, err = request(rtmNewNsid, syscall.NLM_F_ACK, body); err == nil {
+		if _, err = request(syscall.NETLINK_ROUTE, rtmNewNsid, syscall.NLM_F_ACK, body); err == nil {
 			id, err = get()
 		}
 	}
@@ -238,22 +241,146 @@ func NsidOfPid(pid int) (int, error) {
 	return id, nil
 }
 
+// Chain is a bridge-family nftables base chain.
+type Chain struct {
+	Hook   string
+	Prio   int
+	Policy string
+	Rules  int
+}
+
+// nftGet asks for one object of a bridge-family nftables table, whose name
+// goes in attribute nameAttr, and returns the attributes of the answer.
+func nftGet(msg uint16, table string, nameAttr uint16, name string) ([]attr, error) {
+	body := appendAttr([]byte{nfprotoBridge, 0, 0, 0}, 1, append([]byte(table), 0)) // after struct nfgenmsg
+	body = appendAttr(body, nameAttr, append([]byte(name), 0))
+	msgs, err := request(syscall.NETLINK_NETFILTER, nfnlSubsysNftables<<8|msg, 0, body)
+	if err != nil {
+		return nil, err
+	}
+	if len(msgs) == 0 || len(msgs[0]) < 4 {
+		return nil, errors.New("netlink: no answer from nftables")
+	}
+	return parseAttrs(msgs[0][4:]), nil
+}
+
+// NftChain reads a base chain. The nft tool reads every rule of every table
+// to list a single chain, so this is far cheaper.
+func NftChain(table, name string) (Chain, error) {
+	as, err := nftGet(nftMsgGetChain, table, 3, name) // NFTA_CHAIN_NAME
+	if err != nil {
+		return Chain{}, fmt.Errorf("read chain %s: %w", name, err)
+	}
+	return parseChain(as), nil
+}
+
+func parseChain(as []attr) Chain {
+	c := Chain{Rules: -1}
+	for _, a := range as {
+		switch a.typ {
+		case 4: // NFTA_CHAIN_HOOK
+			for _, h := range parseAttrs(a.data) {
+				switch v := be32(h.data); h.typ {
+				case 1: // NFTA_HOOK_HOOKNUM
+					if hooks := []string{"prerouting", "input", "forward", "output", "postrouting"}; int(v) < len(hooks) {
+						c.Hook = hooks[v]
+					}
+				case 2: // NFTA_HOOK_PRIORITY
+					c.Prio = int(int32(v))
+				}
+			}
+		case 5: // NFTA_CHAIN_POLICY
+			if c.Policy = "drop"; be32(a.data) == 1 { // NF_ACCEPT
+				c.Policy = "accept"
+			}
+		case 6: // NFTA_CHAIN_USE: its rules, since nothing can jump to a base chain
+			c.Rules = int(be32(a.data))
+		}
+	}
+	return c
+}
+
+// NftSet fails if the table has no set or map with this name.
+func NftSet(table, name string) error {
+	if _, err := nftGet(nftMsgGetSet, table, 2, name); err != nil { // NFTA_SET_NAME
+		return fmt.Errorf("read set %s: %w", name, err)
+	}
+	return nil
+}
+
+// NftGeneration returns the number of the last change to nftables, of any
+// table. It is never 0.
+func NftGeneration() (uint32, error) {
+	msgs, err := request(syscall.NETLINK_NETFILTER, nfnlSubsysNftables<<8|nftMsgGetGen, 0, make([]byte, 4))
+	if err != nil {
+		return 0, fmt.Errorf("read the nftables generation: %w", err)
+	}
+	for _, m := range msgs {
+		if g := genID(m); g != 0 {
+			return g, nil
+		}
+	}
+	return 0, errors.New("no nftables generation in reply")
+}
+
+func genID(m []byte) uint32 {
+	for _, a := range parseAttrs(m[min(4, len(m)):]) {
+		if a.typ == 1 { // NFTA_GEN_ID
+			return be32(a.data)
+		}
+	}
+	return 0
+}
+
+func be32(b []byte) uint32 {
+	if len(b) < 4 {
+		return 0
+	}
+	return binary.BigEndian.Uint32(b)
+}
+
 // WatchNftables calls changed whenever a bridge-family table named table
-// changes, and when notifications were lost. It blocks; it returns only if
-// the socket fails.
-func WatchNftables(table string, changed func()) error {
-	return watch(syscall.NETLINK_NETFILTER, []int{nfnlgrpNftables}, changed, func(m syscall.NetlinkMessage) bool {
+// changes, with the change's generation, and when notifications were lost,
+// with 0. It blocks; it returns only if the socket fails.
+func WatchNftables(table string, changed func(gen uint32)) error {
+	match, gen := nftChanges(table), uint32(0)
+	return watch(syscall.NETLINK_NETFILTER, []int{nfnlgrpNftables}, func() {
+		changed(gen)
+		gen = 0
+	}, func(m syscall.NetlinkMessage) bool {
+		gen = match(m)
+		return gen != 0
+	})
+}
+
+// nftChanges returns WatchNftables' match. The kernel announces everything a
+// transaction changed, and then its generation: that is returned if any of it
+// was in the table, and otherwise 0.
+func nftChanges(table string) func(syscall.NetlinkMessage) uint32 {
+	hit := false
+	return func(m syscall.NetlinkMessage) uint32 {
 		t := m.Header.Type
-		if t>>8 != nfnlSubsysNftables || t&0xff == nftMsgNewgen || len(m.Data) < 4 || m.Data[0] != nfprotoBridge {
-			return false
+		if t>>8 != nfnlSubsysNftables || len(m.Data) < 4 {
+			return 0
+		}
+		if t&0xff == nftMsgNewGen {
+			was := hit
+			hit = false
+			if was {
+				return genID(m.Data)
+			}
+			return 0
+		}
+		if hit || m.Data[0] != nfprotoBridge {
+			return 0
 		}
 		for _, a := range parseAttrs(m.Data[4:]) {
 			if a.typ == 1 && cstr(a.data) == table {
-				return true
+				hit = true
 			}
 		}
-		return false
-	})
+		return 0
+	}
 }
 
 // WatchBridges calls changed whenever a bridge appears or disappears, and

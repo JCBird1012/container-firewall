@@ -123,6 +123,9 @@ func cmdInit() error {
 		os.Exit(1)
 	})
 	defer t.Stop()
+	if baseLoaded() {
+		return nil
+	}
 	links, err := netlink.Links(-1)
 	if err != nil {
 		return err
@@ -174,6 +177,25 @@ func verify(rs nft.Ruleset) (*nft.State, error) {
 		return nil, errors.New("the kernel's table differs from what was applied: " + d)
 	}
 	return st, nil
+}
+
+// baseLoaded reports what baseIntact does, by asking the kernel for the base
+// alone: Podman's hook runs before every container, and with many containers
+// reading the whole table takes longer than starting one. When in doubt it
+// returns false, and cmdInit looks closer.
+func baseLoaded() bool {
+	want := nft.Intended(nft.Ruleset{})
+	for name, c := range want.Chains {
+		if have, err := netlink.NftChain(nft.Table, name); err != nil || nft.Chain(have) != c {
+			return false
+		}
+	}
+	for name := range want.Sets {
+		if netlink.NftSet(nft.Table, name) != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func baseIntact(st *nft.State) bool {
