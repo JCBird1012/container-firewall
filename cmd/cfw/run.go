@@ -227,7 +227,8 @@ func (r *runner) config() *rules.Config {
 	case err != nil:
 		logf("error: can't read the active rules (%v); fix %s and run cfw apply", err, rulesPath)
 	case len(cfg.Errors) > 0: // also when it names no network
-		// cfw never saves such rules; someone edited the copy.
+		// cfw never saves such rules; someone edited the copy, or changed to a
+		// kernel that can't track SCTP.
 		logf("error: the active rules in %s are not valid (%s); the rules last read still apply", activeFile, strings.Join(cfg.Errors, "; "))
 	default:
 		r.cfg, r.cfgHash = &cfg, hash

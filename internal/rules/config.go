@@ -181,6 +181,16 @@ func (c Config) LeftAlone(name, service string, networks []string) bool {
 	return !slices.ContainsFunc(c.Enforce, func(e Enforced) bool { return Entry{Name: e.Name}.Matches(name, service) })
 }
 
+// FirstSCTP returns the position of the first rule that names SCTP, or "".
+func (c Config) FirstSCTP() string {
+	for _, r := range c.Rules {
+		if slices.ContainsFunc(r.To, func(e Entry) bool { return slices.Contains(e.Protos, SCTP) }) {
+			return r.Pos
+		}
+	}
+	return ""
+}
+
 // Names returns every container name the rules mention, with the position
 // of its first use.
 func (c Config) Names() map[string]string {

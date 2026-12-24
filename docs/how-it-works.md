@@ -354,6 +354,13 @@ systemd's other sandboxing options.
   up to 30 seconds for it to confirm through `/var/lib/cfw/applied`. `cfw run`
   confirms only once the table holds the rules and every connection that lost
   its permission is cut. `cfw apply` refuses if `cfw.service` isn't running.
+- A rule with `/sctp` is an error if the kernel was built without
+  `CONFIG_NF_CT_PROTO_SCTP`, which shows as a missing
+  `/proc/sys/net/netfilter/nf_conntrack_sctp_timeout_established`. Such a
+  kernel tracks SCTP by address alone, so once one port was allowed, every
+  other would pass as established. `cfw run` checks this too: if the kernel
+  changed to such a one, it doesn't apply the rules, and after a boot
+  containers stay blocked.
 - When `cfw run` starts, it uses the active rules, and logs a note if the files
   differ from them.
 - Its first apply compares each container's sets with the table it started

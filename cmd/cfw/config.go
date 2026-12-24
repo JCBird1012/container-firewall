@@ -91,6 +91,16 @@ func readRules(only string) ([]rules.File, error) {
 	return files, nil
 }
 
+// parseRules parses files. Rules that name SCTP are an error on a kernel that
+// would let one allowed port open the others.
+func parseRules(files []rules.File) rules.Config {
+	cfg := rules.ParseConfig(files)
+	if pos := cfg.FirstSCTP(); pos != "" && !nft.TracksSCTP() {
+		cfg.Errors = append(cfg.Errors, pos+": /sctp needs a kernel that tracks SCTP connections (CONFIG_NF_CT_PROTO_SCTP)")
+	}
+	return cfg
+}
+
 // saveActive makes files the active rules and returns their hash.
 func saveActive(files []rules.File) (string, error) {
 	b, err := json.MarshalIndent(files, "", "  ")
@@ -110,7 +120,7 @@ func loadActive() (rules.Config, string, error) {
 	if err := json.Unmarshal(b, &files); err != nil {
 		return rules.Config{}, "", err
 	}
-	return rules.ParseConfig(files), hashOf(b), nil
+	return parseRules(files), hashOf(b), nil
 }
 
 // sameAsActive reports whether files are the active rules.

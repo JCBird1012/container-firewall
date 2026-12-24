@@ -281,7 +281,7 @@ func cmdCheck(file string, note bool) (int, []rules.File, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	cfg := rules.ParseConfig(files)
+	cfg := parseRules(files)
 	if note && file == "" && serviceActive() && !sameAsActive(files) {
 		fmt.Println("note: the rules differ from those applied; cfw diff shows how, and cfw apply applies them")
 	}

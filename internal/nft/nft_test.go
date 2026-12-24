@@ -3,6 +3,7 @@ package nft
 import (
 	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -65,6 +66,17 @@ func sample() Ruleset {
 	}}
 }
 
+// sampleSCTP is the sample with an SCTP rule, which its recorded listing lacks.
+func sampleSCTP() Ruleset {
+	t := sample()
+	es, _ := rules.Parse("10.30.0.5:5000/sctp")
+	a := rules.Resolve(es, rules.Env{}, true)
+	c := &t.Containers[0]
+	maps.Copy(c.Out.Ports, a.Ports)
+	c.CountOut = append(c.CountOut, Counted{Line: "10.30.0.5 5000/sctp", Allow: a})
+	return t
+}
+
 func TestRenderGolden(t *testing.T) {
 	for name, tb := range map[string]Ruleset{"base": {}, "sample": sample()} {
 		got := Render(tb)
@@ -100,7 +112,7 @@ func TestApplyAndVerify(t *testing.T) {
 		t.Skip("set CFW_TEST_APPLY=1 to load rules into the kernel")
 	}
 	defer Delete()
-	cs := sample()
+	cs := sampleSCTP()
 	if err := Apply(Render(cs)); err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +138,7 @@ func TestApplyAndVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	st2, _ := List(hostIfnames(t))
-	if st2.Rules == fp || Diff(Intended(sample()), st2) == "" {
+	if st2.Rules == fp || Diff(Intended(sampleSCTP()), st2) == "" {
 		t.Fatal("an added rule was not detected")
 	}
 }
@@ -168,6 +180,40 @@ func TestMissing(t *testing.T) {
 	}
 	if len(miss) > 0 {
 		t.Fatalf("kernel lacks %v", miss)
+	}
+	if !TracksSCTP() {
+		t.Fatalf("kernel doesn't track SCTP: %s is missing", SCTPTracking)
+	}
+}
+
+// TestTracksSCTP checks that a kernel is found to track SCTP even if conntrack
+// is loaded only by the probe, for which a stand-in nft creates the file.
+func TestTracksSCTP(t *testing.T) {
+	defer func(p, s string) { Path, SCTPTracking = p, s }(Path, SCTPTracking)
+	dir := t.TempDir()
+	Path, SCTPTracking = dir+"/nft", dir+"/sctp"
+	for _, tc := range []struct {
+		script string
+		want   bool
+	}{{"exit 0", false}, {"exit 1", false}, {": >" + SCTPTracking, true}, {"exit 1", true}} {
+		if err := os.WriteFile(Path, []byte("#!/bin/sh\ncat >/dev/null\n"+tc.script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := TracksSCTP(); got != tc.want {
+			t.Errorf("%s: TracksSCTP = %v, want %v", tc.script, got, tc.want)
+		}
+	}
+}
+
+// TestCanonProtocol checks that a protocol is read back as one even if an
+// interface has its name.
+func TestCanonProtocol(t *testing.T) {
+	for _, p := range []uint8{rules.TCP, rules.UDP, rules.SCTP} {
+		n := rules.ProtoName(p)
+		e := map[string]any{"concat": []any{"10.0.0.2", n, float64(80)}}
+		if got, want := canon(e, map[string]int{n: 7}), "10.0.0.2 . "+n+" . 80"; got != want {
+			t.Errorf("canon = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -329,6 +375,8 @@ func TestInline(t *testing.T) {
 		{"10.0.0.2:80/tcp", []string{"ip daddr 10.0.0.2 tcp dport 80"}},
 		{"[2001:db8::2]:53/udp", []string{"ip6 daddr 2001:db8::2 udp dport 53"}},
 		{"10.0.0.2:53", []string{"ip daddr 10.0.0.2 tcp dport 53", "ip daddr 10.0.0.2 udp dport 53"}},
+		{"10.0.0.2:5000/sctp", []string{"ip daddr 10.0.0.2 sctp dport 5000"}},
+		{"10.0.0.0/8:5000/sctp", []string{"ip daddr . meta l4proto . th dport { 10.0.0.0/8 . sctp . 5000 }"}},
 		{"10.0.0.0/8:80/tcp", []string{"ip daddr . meta l4proto . th dport { 10.0.0.0/8 . tcp . 80 }"}},
 		{"10.0.0.2", []string{"ip daddr { 10.0.0.2 }"}},
 		{"10.0.0.2:icmp", []string{"icmp type echo-request ip daddr { 10.0.0.2 }"}},

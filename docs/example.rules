@@ -6,7 +6,7 @@
 #
 #   network NAME [trusted|partial]   (one line per filtered network)
 #   enforce [NAME]                   (on partial networks: filter only these)
-#   allow SOURCE -> DESTINATION[:PORT[/tcp|/udp] | :icmp]
+#   allow SOURCE -> DESTINATION[:PORT[/tcp|/udp|/sctp] | :icmp]
 #
 # SOURCE and DESTINATION are containers in brackets ([name]: a container or
 # compose service name), addresses, subnets, or internet, rfc1918, lan, host,
@@ -67,6 +67,10 @@
 
 # -- NTP: let a container set its clock from time servers on the internet.
 # allow [chrony] -> internet:123/udp
+#
+# -- SCTP: a 5G base station connecting to its core network. SCTP is always
+# -- named: a port with no protocol doesn't include it.
+# allow [gnb] -> [amf]:38412/sctp
 #
 # -- ICMP: let the app ping the internet and its database, and let anything
 # -- on the LAN ping the proxy. Only ICMP is allowed by these.

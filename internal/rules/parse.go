@@ -25,6 +25,7 @@ const (
 	ICMP uint8 = 1
 	TCP  uint8 = 6
 	UDP  uint8 = 17
+	SCTP uint8 = 132
 )
 
 // Entry is one endpoint of an allow rule: target[:port[/proto]]. A target
@@ -35,7 +36,7 @@ type Entry struct {
 	Zone   string  // set when the target is a zone
 	Name   string  // set when the target is a service or container name
 	Port   uint16  // 0 with no Protos means every port and protocol
-	Protos []uint8 // TCP and/or UDP with a Port, or ICMP alone
+	Protos []uint8 // TCP and/or UDP, or SCTP, with a Port, or ICMP alone
 }
 
 func (e Entry) String() string {
@@ -137,8 +138,10 @@ func parseEntry(s string) (Entry, error) {
 		e.Protos = []uint8{TCP}
 	case strings.EqualFold(proto, "udp"):
 		e.Protos = []uint8{UDP}
+	case strings.EqualFold(proto, "sctp"):
+		e.Protos = []uint8{SCTP}
 	default:
-		return e, fmt.Errorf("protocol must be tcp or udp (or write :icmp alone)")
+		return e, fmt.Errorf("protocol must be tcp, udp or sctp (or write :icmp alone)")
 	}
 	return e, nil
 }
@@ -256,13 +259,15 @@ func parsePort(s string) (uint16, error) {
 	return uint16(n), nil
 }
 
-// ProtoName returns "tcp" or "udp", or the protocol number.
+// ProtoName returns "tcp", "udp" or "sctp", or the protocol number.
 func ProtoName(p uint8) string {
 	switch p {
 	case TCP:
 		return "tcp"
 	case UDP:
 		return "udp"
+	case SCTP:
+		return "sctp"
 	}
 	return strconv.Itoa(int(p))
 }

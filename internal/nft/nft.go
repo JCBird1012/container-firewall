@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -583,6 +584,21 @@ func Missing() ([]Module, error) {
 	return miss, nil
 }
 
+// SCTPTracking exists once conntrack is loaded, if it can track SCTP.
+var SCTPTracking = "/proc/sys/net/netfilter/nf_conntrack_sctp_timeout_established"
+
+// TracksSCTP reports whether conntrack tells SCTP ports apart. A kernel built
+// without CONFIG_NF_CT_PROTO_SCTP tracks SCTP by address alone, so once one
+// port is allowed, every other passes as established, both ways.
+func TracksSCTP() bool {
+	if _, err := os.Stat(SCTPTracking); err == nil {
+		return true
+	}
+	_, _ = Missing() // its rules make the kernel load conntrack
+	_, err := os.Stat(SCTPTracking)
+	return err == nil
+}
+
 // State is the table as the kernel holds it.
 type State struct {
 	Chains   map[string]Chain
@@ -716,7 +732,7 @@ func canon(v any, ifnames map[string]int) string {
 		if a, err := netip.ParseAddr(t); err == nil {
 			return rules.AddrRange(a).String()
 		}
-		if t == "tcp" || t == "udp" {
+		if t == "tcp" || t == "udp" || t == "sctp" {
 			return t
 		}
 		if i, ok := ifnames[t]; ok {

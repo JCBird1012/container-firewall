@@ -497,13 +497,13 @@ func TestSaw(t *testing.T) {
 }
 
 func TestPeerPort(t *testing.T) {
-	es, err := rules.Parse("10.118.5.0/24:icmp, 10.118.5.0/24:554, [2001:db8::1]:443/tcp, dns, internet, [db]:5432/udp")
+	es, err := rules.Parse("10.118.5.0/24:icmp, 10.118.5.0/24:554, [2001:db8::1]:443/tcp, dns, internet, [db]:5432/udp, [mme]:36412/sctp")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := [][2]string{
 		{"10.118.5.0/24", "icmp"}, {"10.118.5.0/24", "554"}, {"2001:db8::1", "443/tcp"},
-		{"dns", "53"}, {"internet", "any"}, {"[db]", "5432/udp"},
+		{"dns", "53"}, {"internet", "any"}, {"[db]", "5432/udp"}, {"[mme]", "36412/sctp"},
 	}
 	if len(es) != len(want) {
 		t.Fatalf("parsed %d entries, want %d", len(es), len(want))
@@ -512,6 +512,32 @@ func TestPeerPort(t *testing.T) {
 		if peer, port := peerPort(e); peer != want[i][0] || port != want[i][1] {
 			t.Errorf("peerPort(%s) = %s %s, want %s %s", e, peer, port, want[i][0], want[i][1])
 		}
+	}
+}
+
+// TestSCTPNeedsTracking checks that rules naming SCTP, and only those, are an
+// error on a kernel that can't track it, active ones included.
+func TestSCTPNeedsTracking(t *testing.T) {
+	dir := t.TempDir()
+	defer func(a, p, s string) { activeFile, nft.Path, nft.SCTPTracking = a, p, s }(activeFile, nft.Path, nft.SCTPTracking)
+	activeFile, nft.Path, nft.SCTPTracking = filepath.Join(dir, "rules.json"), filepath.Join(dir, "nft"), filepath.Join(dir, "sctp")
+	files := func(port string) []rules.File {
+		return []rules.File{{Name: "r", Text: "network fw\nallow [a] -> [b]:" + port + "\n"}}
+	}
+	if cfg := parseRules(files("5000")); len(cfg.Errors) != 0 {
+		t.Errorf("rules without sctp: %q", cfg.Errors)
+	}
+	if _, err := saveActive(files("5000/sctp")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := loadActive(); err != nil || len(cfg.Errors) != 1 || !strings.HasPrefix(cfg.Errors[0], "r:2: /sctp needs") {
+		t.Errorf("without tracking: %q, %v; want one error at r:2", cfg.Errors, err)
+	}
+	if err := os.WriteFile(nft.SCTPTracking, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _, err := loadActive(); err != nil || len(cfg.Errors) != 0 {
+		t.Errorf("with tracking: %q, %v", cfg.Errors, err)
 	}
 }
 

@@ -97,7 +97,7 @@ serve() { # [ON=NETWORK] serve NAME [docker run args...]: start a server, wait f
 cleanup() {
 	chmod +x /usr/sbin/conntrack
 	docker compose -p $P -f "$DIR/compose.yaml" down -t 0 >/dev/null 2>&1
-	docker rm -f ic1 ic2 internet pub pubok fh kk sp squat ct-cli ct-srv ct-new lat dn1 dn2 dn3 nw1 rn1 rn2 rn3 cr1 cr2 cr3 imp $P-b-9 \
+	docker rm -f ic1 ic2 sctp1 sctp2 internet pub pubok fh kk sp squat ct-cli ct-srv ct-new lat dn1 dn2 dn3 nw1 rn1 rn2 rn3 cr1 cr2 cr3 imp $P-b-9 \
 		ia1 ia2 v6a v6b rt1 sc ns1 >/dev/null 2>&1
 	docker network rm $NET $TWO $FREE $IPAM $V6 $RT acc_new >/dev/null 2>&1
 	ip netns del cfwlan 2>/dev/null
@@ -460,6 +460,7 @@ allow [fpl] -> $EXT
 allow [internet] -> $EXT
 allow [ic1] -> $EXT:icmp
 allow lan -> [ic2]:icmp, [ic3]
+allow [sctp1] -> [sctp2]:9999/sctp
 EOF
 
 say "icmp"
@@ -483,6 +484,32 @@ tsreq() { # tsreq FROM TO
 yes_ "d -> ic3 (lan -> ic3, every protocol): an ICMP timestamp request arrives" tsreq $D ic3
 no_ "d -> ic2 (lan -> ic2:icmp, ping only): an ICMP timestamp request" tsreq $D ic2
 docker rm -f ic1 ic2 ic3 >/dev/null
+
+say "sctp"
+serve sctp1
+serve sctp2
+wait_rules sctp1; wait_rules sctp2
+# An SCTP INIT from port 40000 to 9999 or 5432 (with its checksum), sent as a
+# raw IP packet, so the kernel needn't have the sctp module. It succeeds if the
+# target's tcpdump saw it arrive.
+sctpinit() { # sctpinit FROM TO PORT
+	local head
+	case $3 in
+	9999) head='\234\100\047\017\000\000\000\000\141\115\337\241' ;;
+	5432) head='\234\100\025\070\000\000\000\000\330\066\164\171' ;;
+	esac
+	docker exec "$2" sh -c "timeout 5 tcpdump -p -n -i eth0 -c1 'sctp dst port $3' >/tmp/sctp 2>/dev/null" &
+	sleep 1
+	docker exec "$1" sh -c "printf '$head\001\000\000\024\000\000\000\001\000\001\000\000\000\001\000\001\000\000\000\001' | socat -u - IP4-SENDTO:$(ip4 "$2"):132"
+	wait
+	docker exec "$2" grep -q INIT /tmp/sctp
+}
+yes_ "sctp1 -> sctp2:9999/sctp" sctpinit sctp1 sctp2 9999
+no_ "sctp1 -> sctp2:5432/sctp (port not allowed, though 9999 is being tracked)" sctpinit sctp1 sctp2 5432
+no_ "sctp2 -> sctp1:9999/sctp (no rule that way)" sctpinit sctp2 sctp1 9999
+no_ "sctp1 -> sctp2:9999 tcp (only sctp allowed)" tcp sctp1 "$(ip4 sctp2)" 9999
+no_ "a -> b:5432/sctp (a port without a protocol is tcp and udp)" sctpinit $A $B 5432
+docker rm -f sctp1 sctp2 >/dev/null
 
 say "published ports: only what the rules allow"
 serve pub -p 18181:80

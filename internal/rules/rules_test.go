@@ -26,6 +26,8 @@ func TestParse(t *testing.T) {
 		"[2001:db8::/32]:443/TCP": "[2001:db8::/32]:443/tcp",
 		"fd00::/8":                "fd00::/8",
 		"[my-svc_1.x]:1/udp":      "[my-svc_1.x]:1/udp",
+		"[b]:5000/sctp":           "[b]:5000/sctp",
+		"[2001:db8::1]:5000/SCTP": "[2001:db8::1]:5000/sctp",
 		"[web]:65535":             "[web]:65535",
 		"[web]:icmp":              "[web]:icmp",
 		"internet:ICMP":           "internet:icmp",
@@ -62,6 +64,7 @@ func TestParse(t *testing.T) {
 		"[a],", ",[a]", "[a],,[b]", "[b]:0", "[b]:65536", "[b]:-1", "[b]:+5", "[b]:5/icmp", "[b]:", ":53",
 		"[b]/tcp", "10.0.0.1/8", "10.10.20", "1.2.3.4.5", "[2001:db8::1]80",
 		"[2001:db8::1", "dns:53", "[-x]", "[a b]", "[a;b]", "fe80::1%eth0", "::ffff:1.2.3.4",
+		"[b]:sctp", "[b]:5000/132", "[b]:5000/tcp/sctp",
 		"[b]:5432/tcp/udp", "[b]:123456", "*", "internet:1:2", "\"b\"",
 		"b", "b:5432", "foo", "[]", "[b", "[b]x", "[10.0.0.1]:80x", "[[b]]",
 		// Ranges: malformed, reversed, mixed families, crossing a block edge.
@@ -189,6 +192,13 @@ func TestResolve(t *testing.T) {
 	if _, ok := a.Ports[PortKey{UDP, 80}]; ok {
 		t.Errorf("solo:80/tcp leaked to udp")
 	}
+	if _, ok := a.Ports[PortKey{SCTP, 5432}]; ok {
+		t.Errorf("a port without a protocol must not allow sctp")
+	}
+	es, _ = Parse("[solo]:5000/sctp")
+	if a := Resolve(es, env, true); len(a.Any) != 0 || len(a.Ports) != 1 || str(a.Ports[PortKey{SCTP, 5000}]) != str(rs("172.18.0.10")) {
+		t.Errorf("solo:5000/sctp: any %v ports %v, want sctp 5000 only", a.Any, a.Ports)
+	}
 
 	es, _ = Parse("internet")
 	a = Resolve(es, env, true)
@@ -299,6 +309,17 @@ allow [foo], 10.1.0.0/16 -> [bar]
 	}
 	if n := c.Names(); len(n) != 2 || n["bar"] != "r:2" {
 		t.Errorf("Names = %v", n)
+	}
+}
+
+func TestFirstSCTP(t *testing.T) {
+	for text, want := range map[string]string{
+		"allow [a] -> [b], [b]:80, [b]:icmp":                       "",
+		"allow [a] -> [b]:80\nallow [a] -> [b]:80/tcp, [c]:1/sctp": "r:3",
+	} {
+		if got := ParseConfig([]File{{"r", "network fw\n" + text}}).FirstSCTP(); got != want {
+			t.Errorf("%q: FirstSCTP = %q, want %q", text, got, want)
+		}
 	}
 }
 

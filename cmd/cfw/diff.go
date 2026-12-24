@@ -29,7 +29,7 @@ func cmdDiff(file string) error {
 	if err != nil {
 		return err
 	}
-	cfg := rules.ParseConfig(files)
+	cfg := parseRules(files)
 	if len(cfg.Errors) > 0 {
 		for _, e := range cfg.Errors {
 			fmt.Printf("ERROR %s\n", e)

@@ -38,7 +38,7 @@ Every other container on `web` is cut off.
 
 Each rule is `allow SOURCE -> DESTINATION`. Either side may be a
 comma-separated list. The destination may end in `:port`, `:port/tcp`,
-`:port/udp` or `:icmp`.
+`:port/udp`, `:port/sctp` or `:icmp`.
 
 | Endpoint | Meaning |
 |---|---|
@@ -58,7 +58,8 @@ comma-separated list. The destination may end in `:port`, `:port/tcp`,
 - **Rules are one-way.** Connections go from source to destination; only
   their replies come back.
 - **Ports are destination ports.** A port without a protocol means TCP and
-  UDP. `:icmp` means ping: ICMP echo requests (ICMPv6 for IPv6), so
+  UDP; SCTP needs `/sctp`, and a kernel that can track it (most can).
+  `:icmp` means ping: ICMP echo requests (ICMPv6 for IPv6), so
   `allow [foo] -> internet:icmp` lets `foo` ping. ICMP errors about an
   allowed connection, such as "fragmentation needed", always pass. No port
   means every protocol, all ICMP included.
@@ -251,6 +252,9 @@ table loaded at boot opens the same bridges. As a result:
   each affected container.
 - **DNS lookups can carry data out.** With Podman, a container allowed `dns` (or
   on a `trusted` network) can have its resolver forward any name.
+- **SCTP with several addresses (multihoming)** is untested. cfw checks each
+  pair of addresses as a connection of its own, so a path that the
+  destination opens first is dropped unless a rule allows it.
 - **Start-up delay.** A container's allowed traffic opens only once Docker
   reports it running, up to about a second after its process starts. TCP
   retries a dropped connection after about a second; apps with short
